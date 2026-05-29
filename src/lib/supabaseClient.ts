@@ -1,0 +1,344 @@
+import type { AuthSession, Category, LedgerRecord, Profile, RecordKind } from '../types';
+
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+const SESSION_KEY = 'island-ledger-session';
+
+export const isSupabaseConfigured = Boolean(
+  SUPABASE_URL &&
+    SUPABASE_ANON_KEY &&
+    !SUPABASE_URL.includes('your-project-ref') &&
+    !SUPABASE_ANON_KEY.includes('your-supabase-anon-key'),
+);
+
+class SupabaseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SupabaseError';
+  }
+}
+
+function assertConfigured() {
+  if (!isSupabaseConfigured || !SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new SupabaseError('请先在 .env.local 中填写 Supabase URL 和 anon key。');
+  }
+}
+
+function getStoredSession(): AuthSession | null {
+  const raw = localStorage.getItem(SESSION_KEY);
+  if (!raw) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(raw) as AuthSession;
+  } catch {
+    localStorage.removeItem(SESSION_KEY);
+    return null;
+  }
+}
+
+function storeSession(session: AuthSession | null) {
+  if (!session) {
+    localStorage.removeItem(SESSION_KEY);
+    return;
+  }
+
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+}
+
+async function request<T>(path: string, init: RequestInit = {}, session?: AuthSession | null): Promise<T> {
+  assertConfigured();
+  const authSession = session ?? getStoredSession();
+  const headers = new Headers(init.headers);
+  headers.set('apikey', SUPABASE_ANON_KEY!);
+  headers.set('Content-Type', 'application/json');
+  headers.set('Authorization', `Bearer ${authSession?.accessToken ?? SUPABASE_ANON_KEY}`);
+
+  const response = await fetch(`${SUPABASE_URL}${path}`, { ...init, headers });
+  if (!response.ok) {
+    let message = response.statusText;
+    try {
+      const body = await response.json();
+      message = body.msg || body.message || body.error_description || body.error || message;
+    } catch {
+      // Keep status text when there is no JSON response.
+    }
+    throw new SupabaseError(message);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+function mapProfile(row: Record<string, unknown>): Profile {
+  return {
+    id: String(row.id),
+    email: String(row.email ?? ''),
+    displayName: String(row.display_name ?? row.email ?? '岛民'),
+    role: (row.role === 'admin' ? 'admin' : 'user'),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+  };
+}
+
+function mapCategory(row: Record<string, unknown>): Category {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : null,
+    name: String(row.name),
+    iconKey: String(row.icon_key ?? 'tag'),
+    color: String(row.color ?? '#82d5bb'),
+    isDefault: Boolean(row.is_default),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+  };
+}
+
+function mapRecord(row: Record<string, unknown>, categories: Category[]): LedgerRecord {
+  const categoryId = row.category_id ? String(row.category_id) : undefined;
+  const category = categories.find((item) => item.id === categoryId);
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    date: String(row.date),
+    kind: (row.kind === 'income' ? 'income' : 'expense') as RecordKind,
+    categoryId,
+    category: category?.name ?? '其他',
+    amount: Number(row.amount),
+    note: String(row.note ?? ''),
+  };
+}
+
+function toRecordPayload(record: Omit<LedgerRecord, 'id' | 'category'>, userId: string) {
+  return {
+    user_id: userId,
+    date: record.date,
+    kind: record.kind,
+    category_id: record.categoryId,
+    amount: record.amount,
+    note: record.note ?? '',
+  };
+}
+
+export const authService = {
+  getStoredSession,
+
+  async signUp(email: string, password: string, displayName: string) {
+    const data = await request<{
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user?: { id: string; email?: string };
+    }>('/auth/v1/signup', {
+      method: 'POST',
+      body: JSON.stringify({
+        email,
+        password,
+        data: { display_name: displayName },
+      }),
+    }, null);
+
+    if (!data.access_token || !data.user) {
+      throw new SupabaseError('注册成功后需要先去邮箱确认，再回来登录。');
+    }
+
+    const session: AuthSession = {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token,
+      expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
+      user: { id: data.user.id, email: data.user.email ?? email },
+    };
+    storeSession(session);
+    return session;
+  },
+
+  async signIn(email: string, password: string) {
+    const data = await request<{
+      access_token: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user: { id: string; email?: string };
+    }>('/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }, null);
+
+    const session: AuthSession = {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token,
+      expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
+      user: { id: data.user.id, email: data.user.email ?? email },
+    };
+    storeSession(session);
+    return session;
+  },
+
+  async signOut(session: AuthSession | null) {
+    if (session) {
+      try {
+        await request('/auth/v1/logout', { method: 'POST' }, session);
+      } catch {
+        // Local sign-out should still work when the network is unavailable.
+      }
+    }
+    storeSession(null);
+  },
+};
+
+export const profileService = {
+  async getCurrent(session: AuthSession) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/profiles?id=eq.${session.user.id}&select=*`,
+      undefined,
+      session,
+    );
+    if (rows[0]) {
+      return mapProfile(rows[0]);
+    }
+
+    const created = await request<Record<string, unknown>[]>(
+      '/rest/v1/profiles',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          id: session.user.id,
+          email: session.user.email,
+          display_name: session.user.email.split('@')[0],
+          role: 'user',
+        }),
+      },
+      session,
+    );
+    return mapProfile(created[0]);
+  },
+
+  async listAll(session: AuthSession) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/profiles?select=*&order=created_at.desc',
+      undefined,
+      session,
+    );
+    return rows.map(mapProfile);
+  },
+};
+
+export const categoryService = {
+  async list(session: AuthSession) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/categories?select=*&order=is_default.desc,name.asc',
+      undefined,
+      session,
+    );
+    return rows.map(mapCategory);
+  },
+
+  async create(session: AuthSession, input: Pick<Category, 'name' | 'iconKey' | 'color'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/categories',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          user_id: session.user.id,
+          name: input.name,
+          icon_key: input.iconKey,
+          color: input.color,
+          is_default: false,
+        }),
+      },
+      session,
+    );
+    return mapCategory(rows[0]);
+  },
+
+  async update(session: AuthSession, id: string, input: Pick<Category, 'name' | 'iconKey' | 'color'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/categories?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          name: input.name,
+          icon_key: input.iconKey,
+          color: input.color,
+        }),
+      },
+      session,
+    );
+    return mapCategory(rows[0]);
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/categories?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
+export const ledgerService = {
+  async list(session: AuthSession, categories: Category[], userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/ledger_records?select=*&order=date.desc,created_at.desc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map((row) => mapRecord(row, categories));
+  },
+
+  async create(session: AuthSession, record: Omit<LedgerRecord, 'id' | 'category'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/ledger_records',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toRecordPayload(record, session.user.id)),
+      },
+      session,
+    );
+    return rows[0];
+  },
+
+  async update(session: AuthSession, id: string, record: Omit<LedgerRecord, 'id' | 'category'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/ledger_records?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toRecordPayload(record, record.userId ?? session.user.id)),
+      },
+      session,
+    );
+    return rows[0];
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/ledger_records?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+
+  async importLegacy(session: AuthSession, records: LedgerRecord[], categories: Category[]) {
+    const fallback = categories.find((category) => category.name === '其他') ?? categories[0];
+    const payload = records.map((record) => {
+      const category = categories.find((item) => item.name === record.category) ?? fallback;
+      return {
+        user_id: session.user.id,
+        date: record.date,
+        kind: record.kind,
+        category_id: category?.id,
+        amount: record.amount,
+        note: record.note ?? '',
+      };
+    });
+
+    if (payload.length === 0) {
+      return;
+    }
+
+    await request('/rest/v1/ledger_records', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify(payload),
+    }, session);
+  },
+};

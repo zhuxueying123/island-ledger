@@ -1,0 +1,197 @@
+-- Island Ledger Supabase schema
+-- Run this file in Supabase SQL Editor after creating the project.
+
+create extension if not exists pgcrypto;
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text not null,
+  display_name text,
+  role text not null default 'user' check (role in ('user', 'admin')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.categories (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete cascade,
+  name text not null,
+  icon_key text not null default 'tag',
+  color text not null default '#82d5bb',
+  is_default boolean not null default false,
+  created_at timestamptz not null default now(),
+  constraint categories_owner_check check (
+    (is_default = true and user_id is null) or
+    (is_default = false and user_id is not null)
+  )
+);
+
+create table if not exists public.ledger_records (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  date date not null,
+  kind text not null check (kind in ('expense', 'income')),
+  category_id uuid references public.categories(id) on delete restrict,
+  amount numeric(12, 2) not null check (amount > 0),
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'admin'
+  );
+$$;
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.profiles (id, email, display_name, role)
+  values (
+    new.id,
+    coalesce(new.email, ''),
+    coalesce(new.raw_user_meta_data->>'display_name', split_part(coalesce(new.email, ''), '@', 1)),
+    'user'
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+after insert on auth.users
+for each row execute procedure public.handle_new_user();
+
+create or replace function public.touch_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+create or replace function public.prevent_non_admin_role_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if old.role is distinct from new.role and auth.uid() is not null and not public.is_admin() then
+    raise exception 'Only admins can change user roles';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists touch_ledger_records_updated_at on public.ledger_records;
+create trigger touch_ledger_records_updated_at
+before update on public.ledger_records
+for each row execute procedure public.touch_updated_at();
+
+drop trigger if exists prevent_non_admin_role_change on public.profiles;
+create trigger prevent_non_admin_role_change
+before update on public.profiles
+for each row execute procedure public.prevent_non_admin_role_change();
+
+create unique index if not exists categories_default_name_idx
+on public.categories (name)
+where is_default = true;
+
+create unique index if not exists categories_user_name_idx
+on public.categories (user_id, name)
+where is_default = false;
+
+alter table public.profiles enable row level security;
+alter table public.categories enable row level security;
+alter table public.ledger_records enable row level security;
+
+drop policy if exists "profiles self or admin read" on public.profiles;
+create policy "profiles self or admin read"
+on public.profiles for select
+using (id = auth.uid() or public.is_admin());
+
+drop policy if exists "profiles self insert" on public.profiles;
+create policy "profiles self insert"
+on public.profiles for insert
+with check (id = auth.uid());
+
+drop policy if exists "profiles self update display name" on public.profiles;
+create policy "profiles self update display name"
+on public.profiles for update
+using (id = auth.uid() or public.is_admin())
+with check (id = auth.uid() or public.is_admin());
+
+drop policy if exists "categories read defaults own admin" on public.categories;
+create policy "categories read defaults own admin"
+on public.categories for select
+using (is_default = true or user_id = auth.uid() or public.is_admin());
+
+drop policy if exists "categories own insert" on public.categories;
+create policy "categories own insert"
+on public.categories for insert
+with check (user_id = auth.uid() and is_default = false);
+
+drop policy if exists "categories own update" on public.categories;
+create policy "categories own update"
+on public.categories for update
+using (user_id = auth.uid())
+with check (user_id = auth.uid() and is_default = false);
+
+drop policy if exists "categories own delete" on public.categories;
+create policy "categories own delete"
+on public.categories for delete
+using (user_id = auth.uid() and is_default = false);
+
+drop policy if exists "ledger own or admin read" on public.ledger_records;
+create policy "ledger own or admin read"
+on public.ledger_records for select
+using (user_id = auth.uid() or public.is_admin());
+
+drop policy if exists "ledger own insert" on public.ledger_records;
+create policy "ledger own insert"
+on public.ledger_records for insert
+with check (user_id = auth.uid());
+
+drop policy if exists "ledger own update" on public.ledger_records;
+create policy "ledger own update"
+on public.ledger_records for update
+using (user_id = auth.uid() or public.is_admin())
+with check (user_id = auth.uid() or public.is_admin());
+
+drop policy if exists "ledger own delete" on public.ledger_records;
+create policy "ledger own delete"
+on public.ledger_records for delete
+using (user_id = auth.uid() or public.is_admin());
+
+insert into public.categories (name, icon_key, color, is_default)
+values
+  ('餐饮', 'utensils', '#f7cd67', true),
+  ('饮料', 'coffee', '#82d5bb', true),
+  ('交通', 'bus', '#8ac68a', true),
+  ('购物', 'shopping-bag', '#f8a6b2', true),
+  ('房租', 'home', '#889df0', true),
+  ('娱乐', 'gamepad', '#b77dee', true),
+  ('学习', 'book-open', '#7ec8e3', true),
+  ('医疗', 'heart-pulse', '#fc736d', true),
+  ('工资', 'wallet', '#6cc48f', true),
+  ('副业', 'briefcase', '#d7a95f', true),
+  ('其他', 'tag', '#c6b493', true)
+on conflict do nothing;
+
+-- Promote your first admin after registering:
+-- update public.profiles set role = 'admin' where email = 'your-email@example.com';
