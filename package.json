@@ -6,6 +6,9 @@
   "author": "Island Ledger",
   "type": "module",
   "main": "electron/main.cjs",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "dev": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "electron": "node scripts/dev-electron.cjs",
