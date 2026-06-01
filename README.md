@@ -45,3 +45,21 @@ npm run dist
 ## 数据说明
 
 旧版本的 `ledger-data.json` 和浏览器 `localStorage` 不再作为主数据库。登录后如果检测到本机旧记录，页面会出现“一键导入本机旧数据”，导入后数据归属当前登录账号。
+
+## iOS 手机端
+
+手机端项目在 `mobile/`，使用 Expo + React Native。它连接同一个 Supabase 项目，和桌面端共享账号与数据。
+
+```bash
+cd mobile
+npm install
+copy .env.example .env.local
+npm run start
+```
+
+把 `mobile/.env.local` 填成和桌面端相同的 Supabase URL 与 anon key。准备 TestFlight 时，需要 Apple Developer Program，然后运行：
+
+```bash
+npm run build:ios
+npm run submit:ios
+```
