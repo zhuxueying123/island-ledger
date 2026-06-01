@@ -1,7 +1,8 @@
-# Island Ledger v0.1.0
+# Island Ledger v0.1.1
 
 ## Highlights
 
+- 修复打包后 Electron 只显示黄色空窗口的问题。
 - 动森风格的个人收支桌面应用。
 - 支持 Supabase 邮箱密码登录、注册和退出。
 - 支持普通用户与管理员角色。
