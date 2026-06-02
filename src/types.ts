@@ -1,5 +1,6 @@
 export type RecordKind = 'expense' | 'income';
 export type UserRole = 'user' | 'admin';
+export type SavingType = 'fixed' | 'liquid';
 
 export type LedgerRecord = {
   id: string;
@@ -31,6 +32,19 @@ export type Profile = {
   role: UserRole;
   createdAt?: string;
 };
+
+export type SavingsAccount = {
+  id: string;
+  userId?: string;
+  name: string;
+  type: SavingType;
+  amount: number;
+  note: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type DraftSavingsAccount = Omit<SavingsAccount, 'id'>;
 
 export type AuthUser = {
   id: string;

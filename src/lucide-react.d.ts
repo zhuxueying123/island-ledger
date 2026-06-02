@@ -19,8 +19,10 @@ declare module 'lucide-react' {
   export const LayoutGrid: LucideIcon;
   export const ListChecks: LucideIcon;
   export const LogOut: LucideIcon;
+  export const PiggyBank: LucideIcon;
   export const Plus: LucideIcon;
   export const RefreshCw: LucideIcon;
+  export const Search: LucideIcon;
   export const Settings: LucideIcon;
   export const Shield: LucideIcon;
   export const ShoppingBag: LucideIcon;

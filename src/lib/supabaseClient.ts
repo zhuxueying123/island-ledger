@@ -1,4 +1,12 @@
-import type { AuthSession, Category, LedgerRecord, Profile, RecordKind } from '../types';
+import type {
+  AuthSession,
+  Category,
+  LedgerRecord,
+  Profile,
+  RecordKind,
+  SavingsAccount,
+  SavingType,
+} from '../types';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
@@ -79,7 +87,7 @@ function mapProfile(row: Record<string, unknown>): Profile {
     id: String(row.id),
     email: String(row.email ?? ''),
     displayName: String(row.display_name ?? row.email ?? '岛民'),
-    role: (row.role === 'admin' ? 'admin' : 'user'),
+    role: row.role === 'admin' ? 'admin' : 'user',
     createdAt: row.created_at ? String(row.created_at) : undefined,
   };
 }
@@ -111,6 +119,19 @@ function mapRecord(row: Record<string, unknown>, categories: Category[]): Ledger
   };
 }
 
+function mapSavingsAccount(row: Record<string, unknown>): SavingsAccount {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    name: String(row.name),
+    type: row.type === 'fixed' ? 'fixed' : 'liquid',
+    amount: Number(row.amount),
+    note: String(row.note ?? ''),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
 function toRecordPayload(record: Omit<LedgerRecord, 'id' | 'category'>, userId: string) {
   return {
     user_id: userId,
@@ -119,6 +140,16 @@ function toRecordPayload(record: Omit<LedgerRecord, 'id' | 'category'>, userId: 
     category_id: record.categoryId,
     amount: record.amount,
     note: record.note ?? '',
+  };
+}
+
+function toSavingsPayload(account: Omit<SavingsAccount, 'id'>, userId: string) {
+  return {
+    user_id: account.userId ?? userId,
+    name: account.name,
+    type: account.type,
+    amount: account.amount,
+    note: account.note ?? '',
   };
 }
 
@@ -131,14 +162,18 @@ export const authService = {
       refresh_token?: string;
       expires_in?: number;
       user?: { id: string; email?: string };
-    }>('/auth/v1/signup', {
-      method: 'POST',
-      body: JSON.stringify({
-        email,
-        password,
-        data: { display_name: displayName },
-      }),
-    }, null);
+    }>(
+      '/auth/v1/signup',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          password,
+          data: { display_name: displayName },
+        }),
+      },
+      null,
+    );
 
     if (!data.access_token || !data.user) {
       throw new SupabaseError('注册成功后需要先去邮箱确认，再回来登录。');
@@ -160,10 +195,14 @@ export const authService = {
       refresh_token?: string;
       expires_in?: number;
       user: { id: string; email?: string };
-    }>('/auth/v1/token?grant_type=password', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
-    }, null);
+    }>(
+      '/auth/v1/token?grant_type=password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      },
+      null,
+    );
 
     const session: AuthSession = {
       accessToken: data.access_token,
@@ -335,10 +374,58 @@ export const ledgerService = {
       return;
     }
 
-    await request('/rest/v1/ledger_records', {
-      method: 'POST',
-      headers: { Prefer: 'return=minimal' },
-      body: JSON.stringify(payload),
-    }, session);
+    await request(
+      '/rest/v1/ledger_records',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify(payload),
+      },
+      session,
+    );
   },
 };
+
+export const savingsService = {
+  async list(session: AuthSession, userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/savings_accounts?select=*&order=type.asc,created_at.desc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map(mapSavingsAccount);
+  },
+
+  async create(session: AuthSession, account: Omit<SavingsAccount, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/savings_accounts',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toSavingsPayload(account, session.user.id)),
+      },
+      session,
+    );
+    return mapSavingsAccount(rows[0]);
+  },
+
+  async update(session: AuthSession, id: string, account: Omit<SavingsAccount, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/savings_accounts?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toSavingsPayload(account, account.userId ?? session.user.id)),
+      },
+      session,
+    );
+    return mapSavingsAccount(rows[0]);
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/savings_accounts?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
+export type { SavingType };

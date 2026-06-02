@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Card, Cursor, Divider, Footer, Input, Modal, Select, Tabs, Time } from 'animal-island-ui';
+import { Button, Card, Cursor, Divider, Footer, Input, Loading, Modal, Select, Table, Tabs, Time } from 'animal-island-ui';
+import type { TableColumn } from 'animal-island-ui';
 import {
   AlertCircle,
   BookOpen,
@@ -17,8 +18,10 @@ import {
   LayoutGrid,
   ListChecks,
   LogOut,
+  PiggyBank,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Shield,
   ShoppingBag,
@@ -49,13 +52,55 @@ import {
   isSupabaseConfigured,
   ledgerService,
   profileService,
+  savingsService,
 } from './lib/supabaseClient';
-import type { AuthSession, Category, DraftRecord, LedgerRecord, LegacyImportState, Profile, RecordKind } from './types';
+import type {
+  AuthSession,
+  Category,
+  DraftRecord,
+  DraftSavingsAccount,
+  LedgerRecord,
+  LegacyImportState,
+  Profile,
+  RecordKind,
+  SavingsAccount,
+  SavingType,
+} from './types';
+
+type RangePreset = 'salary' | 'previous-salary' | 'month' | 'last30' | 'custom';
+type LedgerFilters = {
+  kind: 'all' | RecordKind;
+  categoryId: string;
+  keyword: string;
+  minAmount: string;
+  maxAmount: string;
+  sort: 'newest' | 'oldest' | 'amount-desc';
+};
 
 const DEFAULT_CATEGORY_NAMES = ['餐饮', '饮料', '交通', '购物', '房租', '娱乐', '学习', '医疗', '工资', '副业', '其他'];
 const kindOptions = [
   { key: 'expense', label: '支出' },
   { key: 'income', label: '收入' },
+];
+const filterKindOptions = [
+  { key: 'all', label: '全部' },
+  ...kindOptions,
+];
+const rangeOptions = [
+  { key: 'salary', label: '本工资周期' },
+  { key: 'previous-salary', label: '上个工资周期' },
+  { key: 'month', label: '本月' },
+  { key: 'last30', label: '近 30 天' },
+  { key: 'custom', label: '自定义' },
+];
+const sortOptions = [
+  { key: 'newest', label: '最新优先' },
+  { key: 'oldest', label: '最旧优先' },
+  { key: 'amount-desc', label: '金额高到低' },
+];
+const savingTypeOptions = [
+  { key: 'liquid', label: '流动存款' },
+  { key: 'fixed', label: '固定存款' },
 ];
 const iconOptions = [
   { key: 'utensils', label: '餐饮' },
@@ -73,6 +118,7 @@ const iconOptions = [
 const colorOptions = ['#82d5bb', '#f7cd67', '#e59266', '#889df0', '#f8a6b2', '#8ac68a', '#b77dee', '#fc736d', '#c6b493'];
 const pieColors = ['#82d5bb', '#f7cd67', '#e59266', '#889df0', '#f8a6b2', '#8ac68a', '#b77dee', '#fc736d'];
 const IMPORT_MARKER = 'island-ledger-legacy-imported';
+const PAGE_SIZE = 10;
 
 const iconMap = {
   utensils: Utensils,
@@ -121,6 +167,16 @@ const createDraft = (date: string, categories: Category[]): DraftRecord => {
   };
 };
 
+const createSavingsDraft = (): DraftSavingsAccount => ({
+  name: '',
+  type: 'liquid',
+  amount: 0,
+  note: '',
+});
+
+const legacyKey = (record: Pick<LedgerRecord, 'date' | 'kind' | 'category' | 'amount' | 'note'>) =>
+  [record.date, record.kind, record.category, Number(record.amount).toFixed(2), record.note ?? ''].join('|');
+
 function getMonthDays(monthKey: string) {
   const [year, month] = monthKey.split('-').map(Number);
   const first = new Date(year, month - 1, 1);
@@ -146,10 +202,58 @@ function getMonthDays(monthKey: string) {
   return days;
 }
 
+function previousWorkday(date: Date) {
+  const result = new Date(date);
+  while (result.getDay() === 0 || result.getDay() === 6) {
+    result.setDate(result.getDate() - 1);
+  }
+  return result;
+}
+
+function getPayday(year: number, monthIndex: number) {
+  return previousWorkday(new Date(year, monthIndex, 25));
+}
+
+function addDays(date: Date, days: number) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function getSalaryRange(reference: Date, offset = 0) {
+  const base = new Date(reference);
+  base.setMonth(base.getMonth() + offset);
+  const currentPayday = getPayday(base.getFullYear(), base.getMonth());
+  const startsThisCycle = base >= currentPayday;
+  const start = startsThisCycle ? currentPayday : getPayday(base.getFullYear(), base.getMonth() - 1);
+  const nextStart = startsThisCycle ? getPayday(base.getFullYear(), base.getMonth() + 1) : currentPayday;
+  return { start: toDateKey(start), end: toDateKey(addDays(nextStart, -1)) };
+}
+
+function getRangeForPreset(preset: RangePreset) {
+  const now = new Date();
+  if (preset === 'salary') {
+    return getSalaryRange(now);
+  }
+  if (preset === 'previous-salary') {
+    const current = getSalaryRange(now);
+    return getSalaryRange(addDays(new Date(current.start), -1));
+  }
+  if (preset === 'month') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { start: toDateKey(start), end: toDateKey(end) };
+  }
+  if (preset === 'last30') {
+    return { start: toDateKey(addDays(now, -29)), end: toDateKey(now) };
+  }
+  return getSalaryRange(now);
+}
+
 function uniqueLegacyRecords(records: LedgerRecord[]) {
   const seen = new Set<string>();
   return records.filter((record) => {
-    const key = [record.date, record.kind, record.category, record.amount, record.note].join('|');
+    const key = legacyKey(record);
     if (seen.has(key)) {
       return false;
     }
@@ -163,13 +267,29 @@ function categoryIcon(category: Category, size = 18) {
   return <Icon size={size} />;
 }
 
+function pieTooltipContent({ active, payload }: { active?: boolean; payload?: Array<{ name?: string; value?: number; color?: string }> }) {
+  if (!active || !payload?.length) {
+    return null;
+  }
+
+  const item = payload[0];
+  return (
+    <div className="animal-chart-tooltip default">
+      <strong>{item.name}</strong>
+      <span>{formatCurrency(Number(item.value))}</span>
+    </div>
+  );
+}
+
 function App() {
+  const initialRange = useMemo(() => getRangeForPreset('salary'), []);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [selectedUserId, setSelectedUserId] = useState('self');
   const [categories, setCategories] = useState<Category[]>(localFallbackCategories);
   const [records, setRecords] = useState<LedgerRecord[]>([]);
+  const [savingsAccounts, setSavingsAccounts] = useState<SavingsAccount[]>([]);
   const [monthKey, setMonthKey] = useState(toMonthKey(new Date()));
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -177,12 +297,27 @@ function App() {
   const [draft, setDraft] = useState<DraftRecord>(createDraft(todayKey, localFallbackCategories));
   const [editingId, setEditingId] = useState<string | null>(null);
   const [categoryDraft, setCategoryDraft] = useState({ id: '', name: '', iconKey: 'tag', color: colorOptions[0] });
+  const [savingsDraft, setSavingsDraft] = useState<DraftSavingsAccount>(createSavingsDraft());
+  const [editingSavingsId, setEditingSavingsId] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingText, setLoadingText] = useState('正在同步小岛账本...');
   const [message, setMessage] = useState('');
+  const [authErrorShake, setAuthErrorShake] = useState(false);
+  const [rangePreset, setRangePreset] = useState<RangePreset>('salary');
+  const [dateRange, setDateRange] = useState(initialRange);
+  const [filters, setFilters] = useState<LedgerFilters>({
+    kind: 'all',
+    categoryId: 'all',
+    keyword: '',
+    minAmount: '',
+    maxAmount: '',
+    sort: 'newest',
+  });
+  const [ledgerPage, setLedgerPage] = useState(1);
   const [legacyImport, setLegacyImport] = useState<LegacyImportState>({ available: false, count: 0, imported: false });
 
   const isAdmin = profile?.role === 'admin';
@@ -193,6 +328,7 @@ function App() {
       return;
     }
 
+    setLoadingText('正在同步小岛账本...');
     setLoading(true);
     setMessage('');
     try {
@@ -204,6 +340,13 @@ function App() {
       setCategories(nextCategories.length > 0 ? nextCategories : localFallbackCategories);
       setProfiles(nextProfiles);
       setRecords(nextRecords);
+
+      try {
+        const nextSavings = await savingsService.list(authSession, targetUserId);
+        setSavingsAccounts(nextSavings);
+      } catch {
+        setSavingsAccounts([]);
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '加载云端数据失败。');
     } finally {
@@ -225,11 +368,13 @@ function App() {
       const browserRecords = JSON.parse(localStorage.getItem('island-ledger-records') || '[]') as LedgerRecord[];
       const electronRecords = window.ledgerApi ? await window.ledgerApi.load() : [];
       const legacyRecords = uniqueLegacyRecords([...browserRecords, ...electronRecords]);
-      setLegacyImport({ available: legacyRecords.length > 0 && !imported, count: legacyRecords.length, imported });
+      const existingKeys = new Set(records.map(legacyKey));
+      const recordsToImport = legacyRecords.filter((record) => !existingKeys.has(legacyKey(record)));
+      setLegacyImport({ available: recordsToImport.length > 0 && !imported, count: recordsToImport.length, imported });
     };
 
     void detectLegacy();
-  }, [session]);
+  }, [session, records]);
 
   useEffect(() => {
     if (!session || !isAdmin) {
@@ -238,20 +383,98 @@ function App() {
     void refreshData(session, activeUserId);
   }, [selectedUserId]);
 
+  useEffect(() => {
+    setLedgerPage(1);
+  }, [dateRange.start, dateRange.end, filters.kind, filters.categoryId, filters.keyword, filters.minAmount, filters.maxAmount, filters.sort]);
+
   const monthRecords = useMemo(() => records.filter((record) => record.date.startsWith(monthKey)), [records, monthKey]);
   const days = useMemo(() => getMonthDays(monthKey), [monthKey]);
   const categoryOptions = categories.map((category) => ({ key: category.id, label: category.name }));
+  const filterCategoryOptions = [{ key: 'all', label: '全部分类' }, ...categoryOptions];
   const userOptions = [
     { key: 'self', label: '我的账本' },
     { key: 'all', label: '全部用户' },
     ...profiles.map((item) => ({ key: item.id, label: item.displayName || item.email })),
   ];
 
+  const periodRecords = useMemo(() => {
+    return records.filter((record) => record.date >= dateRange.start && record.date <= dateRange.end);
+  }, [records, dateRange]);
+
+  const filteredLedgerRecords = useMemo(() => {
+    const minAmount = filters.minAmount ? Number(filters.minAmount) : null;
+    const maxAmount = filters.maxAmount ? Number(filters.maxAmount) : null;
+    const keyword = filters.keyword.trim().toLowerCase();
+    const filtered = periodRecords.filter((record) => {
+      if (filters.kind !== 'all' && record.kind !== filters.kind) {
+        return false;
+      }
+      if (filters.categoryId !== 'all' && record.categoryId !== filters.categoryId) {
+        return false;
+      }
+      if (minAmount !== null && record.amount < minAmount) {
+        return false;
+      }
+      if (maxAmount !== null && record.amount > maxAmount) {
+        return false;
+      }
+      if (keyword && !`${record.category} ${record.note} ${record.date}`.toLowerCase().includes(keyword)) {
+        return false;
+      }
+      return true;
+    });
+
+    return [...filtered].sort((a, b) => {
+      if (filters.sort === 'amount-desc') {
+        return b.amount - a.amount;
+      }
+      if (filters.sort === 'oldest') {
+        return a.date.localeCompare(b.date) || a.id.localeCompare(b.id);
+      }
+      return b.date.localeCompare(a.date) || b.id.localeCompare(a.id);
+    });
+  }, [filters, periodRecords]);
+
+  const ledgerPageCount = Math.max(1, Math.ceil(filteredLedgerRecords.length / PAGE_SIZE));
+  const pagedLedgerRecords = filteredLedgerRecords.slice((ledgerPage - 1) * PAGE_SIZE, ledgerPage * PAGE_SIZE);
+  const ledgerColumns = useMemo<TableColumn[]>(() => [
+    {
+      title: '日期',
+      dataIndex: 'date',
+      width: 124,
+    },
+    {
+      title: '分类',
+      dataIndex: 'category',
+      width: 120,
+      render: (value) => <span className="table-cell-ellipsis">{String(value ?? '')}</span>,
+    },
+    {
+      title: '备注',
+      dataIndex: 'note',
+      render: (value) => <span className="table-cell-ellipsis">{value ? String(value) : '日常记录'}</span>,
+    },
+    {
+      title: '金额',
+      dataIndex: 'amount',
+      width: 154,
+      align: 'right',
+      render: (_value, row) => {
+        const record = row as unknown as LedgerRecord;
+        return (
+          <strong className={`table-amount ${record.kind}`}>
+            {record.kind === 'income' ? '+' : '-'}{formatCurrency(record.amount)}
+          </strong>
+        );
+      },
+    },
+  ], []);
+
   const totals = useMemo(() => {
-    const income = monthRecords.filter((record) => record.kind === 'income').reduce((sum, record) => sum + record.amount, 0);
-    const expense = monthRecords.filter((record) => record.kind === 'expense').reduce((sum, record) => sum + record.amount, 0);
+    const income = periodRecords.filter((record) => record.kind === 'income').reduce((sum, record) => sum + record.amount, 0);
+    const expense = periodRecords.filter((record) => record.kind === 'expense').reduce((sum, record) => sum + record.amount, 0);
     return { income, expense, balance: income - expense };
-  }, [monthRecords]);
+  }, [periodRecords]);
 
   const byDay = useMemo(() => {
     return monthRecords.reduce<Record<string, { income: number; expense: number; count: number }>>((acc, record) => {
@@ -263,15 +486,20 @@ function App() {
   }, [monthRecords]);
 
   const chartData = useMemo(() => {
-    const daily = days
-      .filter((day) => day.inMonth)
-      .map((day) => ({
-        name: `${day.day}日`,
-        支出: byDay[day.date]?.expense ?? 0,
-        收入: byDay[day.date]?.income ?? 0,
-      }));
+    const start = new Date(dateRange.start);
+    const end = new Date(dateRange.end);
+    const daily: Array<{ name: string; 支出: number; 收入: number }> = [];
+    for (let cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 1)) {
+      const key = toDateKey(cursor);
+      const dayRecords = periodRecords.filter((record) => record.date === key);
+      daily.push({
+        name: `${cursor.getMonth() + 1}/${cursor.getDate()}`,
+        支出: dayRecords.filter((record) => record.kind === 'expense').reduce((sum, record) => sum + record.amount, 0),
+        收入: dayRecords.filter((record) => record.kind === 'income').reduce((sum, record) => sum + record.amount, 0),
+      });
+    }
 
-    const categoryMap = monthRecords.reduce<Record<string, number>>((acc, record) => {
+    const categoryMap = periodRecords.reduce<Record<string, number>>((acc, record) => {
       if (record.kind === 'expense') {
         acc[record.category] = (acc[record.category] ?? 0) + record.amount;
       }
@@ -280,13 +508,28 @@ function App() {
 
     const groupedCategories = Object.entries(categoryMap).map(([name, value]) => ({ name, value }));
     return { daily, categories: groupedCategories };
-  }, [byDay, days, monthRecords]);
+  }, [dateRange, periodRecords]);
 
   const selectedRecords = records
     .filter((record) => record.date === selectedDate)
     .sort((a, b) => b.id.localeCompare(a.id));
 
+  const savingsTotals = useMemo(() => {
+    const fixed = savingsAccounts.filter((account) => account.type === 'fixed').reduce((sum, account) => sum + account.amount, 0);
+    const liquid = savingsAccounts.filter((account) => account.type === 'liquid').reduce((sum, account) => sum + account.amount, 0);
+    return { fixed, liquid, total: fixed + liquid };
+  }, [savingsAccounts]);
+
+  const handleRangePreset = (preset: string) => {
+    const nextPreset = preset as RangePreset;
+    setRangePreset(nextPreset);
+    if (nextPreset !== 'custom') {
+      setDateRange(getRangeForPreset(nextPreset));
+    }
+  };
+
   const handleAuth = async () => {
+    setLoadingText(authMode === 'signin' ? '正在登岛...' : '正在建造你的账本小屋...');
     setLoading(true);
     setMessage('');
     try {
@@ -298,6 +541,8 @@ function App() {
       await refreshData(nextSession, undefined);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '登录失败，请检查账号信息。');
+      setAuthErrorShake(true);
+      window.setTimeout(() => setAuthErrorShake(false), 420);
     } finally {
       setLoading(false);
     }
@@ -309,6 +554,7 @@ function App() {
     setProfile(null);
     setProfiles([]);
     setRecords([]);
+    setSavingsAccounts([]);
   };
 
   const changeMonth = (delta: number) => {
@@ -341,6 +587,7 @@ function App() {
       return;
     }
 
+    setLoadingText('正在保存这一笔...');
     setLoading(true);
     setMessage('');
     const category = categories.find((item) => item.id === draft.categoryId);
@@ -367,6 +614,7 @@ function App() {
       return;
     }
 
+    setLoadingText('正在删除记录...');
     setLoading(true);
     setMessage('');
     try {
@@ -384,6 +632,7 @@ function App() {
       return;
     }
 
+    setLoadingText('正在保存分类...');
     setLoading(true);
     setMessage('');
     try {
@@ -411,6 +660,7 @@ function App() {
       return;
     }
 
+    setLoadingText('正在删除分类...');
     setLoading(true);
     setMessage('');
     try {
@@ -418,6 +668,59 @@ function App() {
       await refreshData(session, activeUserId);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '删除分类失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const editSavings = (account: SavingsAccount) => {
+    setSavingsDraft({
+      userId: account.userId,
+      name: account.name,
+      type: account.type,
+      amount: account.amount,
+      note: account.note,
+    });
+    setEditingSavingsId(account.id);
+  };
+
+  const saveSavings = async () => {
+    if (!session || !savingsDraft.name.trim() || savingsDraft.amount < 0) {
+      return;
+    }
+
+    setLoadingText('正在保存存款项目...');
+    setLoading(true);
+    setMessage('');
+    try {
+      if (editingSavingsId) {
+        await savingsService.update(session, editingSavingsId, savingsDraft);
+      } else {
+        await savingsService.create(session, savingsDraft);
+      }
+      await refreshData(session, activeUserId);
+      setSavingsDraft(createSavingsDraft());
+      setEditingSavingsId(null);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存存款项目失败，请确认已经运行新版 supabase-schema.sql。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeSavings = async (id: string) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在删除存款项目...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await savingsService.remove(session, id);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '删除存款项目失败。');
     } finally {
       setLoading(false);
     }
@@ -431,19 +734,24 @@ function App() {
     const browserRecords = JSON.parse(localStorage.getItem('island-ledger-records') || '[]') as LedgerRecord[];
     const electronRecords = window.ledgerApi ? await window.ledgerApi.load() : [];
     const legacyRecords = uniqueLegacyRecords([...browserRecords, ...electronRecords]);
-    if (legacyRecords.length === 0) {
+    const existingKeys = new Set(records.map(legacyKey));
+    const recordsToImport = legacyRecords.filter((record) => !existingKeys.has(legacyKey(record)));
+    if (recordsToImport.length === 0) {
       setLegacyImport({ available: false, count: 0, imported: true });
+      localStorage.setItem(IMPORT_MARKER, 'true');
+      setMessage('本机旧数据已经在云端了，不需要重复导入。');
       return;
     }
 
+    setLoadingText('正在导入本机旧数据...');
     setLoading(true);
     setMessage('');
     try {
-      await ledgerService.importLegacy(session, legacyRecords, categories);
+      await ledgerService.importLegacy(session, recordsToImport, categories);
       localStorage.setItem(IMPORT_MARKER, 'true');
-      setLegacyImport({ available: false, count: legacyRecords.length, imported: true });
+      setLegacyImport({ available: false, count: recordsToImport.length, imported: true });
       await refreshData(session, activeUserId);
-      setMessage(`已导入 ${legacyRecords.length} 条本机旧记录。`);
+      setMessage(`已导入 ${recordsToImport.length} 条本机旧记录，重复记录已自动跳过。`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '导入旧数据失败。');
     } finally {
@@ -451,18 +759,26 @@ function App() {
     }
   };
 
+  const loadingOverlay = (
+    <div className={`loading-mask ${loading ? 'is-active' : 'is-idle'}`} aria-live="polite">
+      <Loading active={loading} style={{ position: 'absolute', inset: 0, height: '100%' }} />
+      <strong className="loading-text">{loadingText}</strong>
+    </div>
+  );
+
   if (!isSupabaseConfigured) {
     return (
       <Cursor>
+        {loadingOverlay}
         <main className="app-shell auth-shell">
           <Card color="app-orange">
             <div className="setup-card">
               <AlertCircle size={36} />
               <h1>先连接 Supabase 小岛</h1>
-              <p>创建 Supabase 项目后，把项目 URL 和 anon key 写入项目根目录的 .env.local。</p>
+              <p>请在项目根目录创建 .env.local，并写入 Supabase URL 和 anon key。</p>
               <pre>{`VITE_SUPABASE_URL=https://your-project-ref.supabase.co
 VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
-              <p>然后运行 SQL 文件 supabase-schema.sql，再重启应用。</p>
+              <p>然后在 Supabase SQL Editor 运行 supabase-schema.sql。</p>
             </div>
           </Card>
         </main>
@@ -473,28 +789,46 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
   if (!session || !profile) {
     return (
       <Cursor>
+        {loadingOverlay}
         <main className="app-shell auth-shell">
           <Card color="app-teal">
             <div className="auth-card">
               <p className="eyebrow">Island Ledger Cloud</p>
-              <h1>登录你的小岛账本</h1>
-              <p>同一个账号在不同电脑登录，就会看到同一份云端数据。</p>
-              <div className="auth-grid">
+              <h1>进入小岛</h1>
+              <p>开启你的计划之旅!</p>
+              <div className={`auth-grid ${authErrorShake ? 'is-shaking' : ''}`}>
                 {authMode === 'signup' && (
                   <Input
                     size="large"
                     value={displayName}
                     placeholder="昵称"
-                    onChange={(event) => setDisplayName(event.target.value)}
+                    status={message ? 'error' : undefined}
+                    onChange={(event) => {
+                      setDisplayName(event.target.value);
+                      setMessage('');
+                    }}
                   />
                 )}
-                <Input size="large" value={email} placeholder="邮箱" onChange={(event) => setEmail(event.target.value)} />
+                <Input
+                  size="large"
+                  value={email}
+                  placeholder="邮箱"
+                  status={message ? 'error' : undefined}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    setMessage('');
+                  }}
+                />
                 <Input
                   size="large"
                   type="password"
                   value={password}
                   placeholder="密码"
-                  onChange={(event) => setPassword(event.target.value)}
+                  status={message ? 'error' : undefined}
+                  onChange={(event) => {
+                    setPassword(event.target.value);
+                    setMessage('');
+                  }}
                 />
               </div>
               {message && <div className="notice error">{message}</div>}
@@ -515,11 +849,12 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
 
   return (
     <Cursor>
+      {loadingOverlay}
       <main className="app-shell">
         <section className="topbar">
           <div>
             <p className="eyebrow">Island Ledger</p>
-            <h1>小岛日常收支簿</h1>
+            <h1>小岛日常收支记录</h1>
           </div>
           <Time />
         </section>
@@ -544,27 +879,27 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
           </Card>
         </section>
 
-        {message && <div className={`notice ${message.includes('失败') || message.includes('不能') ? 'error' : 'success'}`}>{message}</div>}
+        {message && <div className={`notice ${message.includes('失败') || message.includes('不能') || message.includes('请先') ? 'error' : 'success'}`}>{message}</div>}
 
         <section className="summary-grid">
           <Card color="app-teal">
             <div className="summary-card">
               <WalletCards size={28} />
-              <span>本月收入</span>
+              <span>周期收入</span>
               <strong>{formatCurrency(totals.income)}</strong>
             </div>
           </Card>
           <Card color="app-orange">
             <div className="summary-card">
               <Coins size={28} />
-              <span>本月支出</span>
+              <span>周期支出</span>
               <strong>{formatCurrency(totals.expense)}</strong>
             </div>
           </Card>
           <Card color={totals.balance >= 0 ? 'app-green' : 'app-red'}>
             <div className="summary-card">
               <CalendarDays size={28} />
-              <span>本月结余</span>
+              <span>周期结余</span>
               <strong>{formatCurrency(totals.balance)}</strong>
             </div>
           </Card>
@@ -582,9 +917,11 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               children: (
                 <section className="panel">
                   <div className="month-toolbar">
-                    <Button icon={<ChevronLeft size={18} />} onClick={() => changeMonth(-1)} />
-                    <h2>{monthKey}</h2>
-                    <Button icon={<ChevronRight size={18} />} onClick={() => changeMonth(1)} />
+                    <div className="month-switcher">
+                      <Button icon={<ChevronLeft size={18} />} onClick={() => changeMonth(-1)} />
+                      <h2>{monthKey}</h2>
+                      <Button icon={<ChevronRight size={18} />} onClick={() => changeMonth(1)} />
+                    </div>
                     <Button type="primary" icon={<Plus size={18} />} onClick={() => openDate(todayKey)}>
                       记一笔
                     </Button>
@@ -613,7 +950,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                               <small>{total.count} 笔</small>
                             </span>
                           ) : (
-                            <span className="empty-day">点开记录</span>
+                            <span className="empty-day">点开记账</span>
                           )}
                         </button>
                       );
@@ -632,58 +969,237 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               children: (
                 <section className="panel data-panel">
                   <Card type="dashed">
-                    <div className="chart-block">
-                      <h2>每日收支</h2>
-                      <ResponsiveContainer width="100%" height={260}>
-                        <BarChart data={chartData.daily}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#d8c8a7" />
-                          <XAxis dataKey="name" interval={2} />
-                          <YAxis />
-                          <Tooltip formatter={(value) => formatCurrency(Number(value))} />
-                          <Legend />
-                          <Bar dataKey="支出" fill="#e59266" radius={[8, 8, 0, 0]} />
-                          <Bar dataKey="收入" fill="#82d5bb" radius={[8, 8, 0, 0]} />
-                        </BarChart>
-                      </ResponsiveContainer>
+                    <div className="range-filter">
+                      <div>
+                        <h2>统计周期</h2>
+                        <p>{dateRange.start} 至 {dateRange.end}</p>
+                      </div>
+                      <Select options={rangeOptions} value={rangePreset} onChange={handleRangePreset} />
+                      <Input
+                        size="large"
+                        type="date"
+                        value={dateRange.start}
+                        disabled={rangePreset !== 'custom'}
+                        onChange={(event) => setDateRange((current) => ({ ...current, start: event.target.value }))}
+                      />
+                      <Input
+                        size="large"
+                        type="date"
+                        value={dateRange.end}
+                        disabled={rangePreset !== 'custom'}
+                        onChange={(event) => setDateRange((current) => ({ ...current, end: event.target.value }))}
+                      />
                     </div>
                   </Card>
+
+                  <Card type="dashed">
+                    <div className="chart-block">
+                      <h2>每日收支</h2>
+                      <div className="mobile-chart-scroll">
+                        <div className="chart-canvas">
+                          <ResponsiveContainer width="100%" height={260}>
+                            <BarChart data={chartData.daily}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="#d8c8a7" />
+                              <XAxis dataKey="name" interval={chartData.daily.length > 18 ? 5 : 1} minTickGap={10} tick={{ fontSize: 12 }} />
+                              <YAxis width={54} tick={{ fontSize: 12 }} />
+                              <Tooltip formatter={(value) => formatCurrency(Number(value))} />
+                              <Legend />
+                              <Bar dataKey="支出" fill="#e59266" radius={[8, 8, 0, 0]} />
+                              <Bar dataKey="收入" fill="#82d5bb" radius={[8, 8, 0, 0]} />
+                            </BarChart>
+                          </ResponsiveContainer>
+                        </div>
+                      </div>
+                    </div>
+                  </Card>
+
                   <Card type="dashed">
                     <div className="chart-block">
                       <h2>支出分类</h2>
                       {chartData.categories.length > 0 ? (
                         <ResponsiveContainer width="100%" height={260}>
                           <PieChart>
-                            <Pie data={chartData.categories} dataKey="value" nameKey="name" innerRadius={54} outerRadius={92} paddingAngle={3}>
+                            <Pie
+                              data={chartData.categories}
+                              dataKey="value"
+                              nameKey="name"
+                              innerRadius={54}
+                              outerRadius={92}
+                              paddingAngle={3}
+                              isAnimationActive={false}
+                            >
                               {chartData.categories.map((entry, index) => (
                                 <Cell key={entry.name} fill={pieColors[index % pieColors.length]} />
                               ))}
                             </Pie>
-                            <Tooltip formatter={(value) => formatCurrency(Number(value))} />
+                            <Tooltip content={pieTooltipContent} />
                             <Legend />
                           </PieChart>
                         </ResponsiveContainer>
                       ) : (
-                        <div className="empty-chart">本月还没有支出记录</div>
+                        <div className="empty-chart">这个周期还没有支出记录</div>
                       )}
                     </div>
                   </Card>
+
                   <Card type="dashed">
                     <div className="record-table">
-                      <h2>流水列表</h2>
-                      {monthRecords.length > 0 ? (
-                        monthRecords.map((record) => (
-                          <button className="table-row" key={record.id} type="button" onClick={() => openDate(record.date)}>
-                            <span>{record.date}</span>
-                            <span>{record.category}</span>
-                            <span>{record.note || '日常记录'}</span>
-                            <strong className={record.kind}>{record.kind === 'income' ? '+' : '-'}{formatCurrency(record.amount)}</strong>
-                          </button>
-                        ))
-                      ) : (
-                        <div className="empty-chart">这个月还是一片空白</div>
-                      )}
+                      <div className="table-title-row">
+                        <h2>流水列表</h2>
+                        <span>共 {filteredLedgerRecords.length} 条</span>
+                      </div>
+                      <div className="ledger-filters">
+                        <Select options={filterKindOptions} value={filters.kind} onChange={(kind) => setFilters((current) => ({ ...current, kind: kind as LedgerFilters['kind'] }))} />
+                        <Select options={filterCategoryOptions} value={filters.categoryId} onChange={(categoryId) => setFilters((current) => ({ ...current, categoryId }))} />
+                        <Input
+                          size="large"
+                          value={filters.keyword}
+                          placeholder="搜索备注/分类"
+                          prefix={<Search size={16} />}
+                          allowClear
+                          onChange={(event) => setFilters((current) => ({ ...current, keyword: event.target.value }))}
+                          onClear={() => setFilters((current) => ({ ...current, keyword: '' }))}
+                        />
+                        <Input
+                          size="large"
+                          type="number"
+                          value={filters.minAmount}
+                          placeholder="最小金额"
+                          onChange={(event) => setFilters((current) => ({ ...current, minAmount: event.target.value }))}
+                        />
+                        <Input
+                          size="large"
+                          type="number"
+                          value={filters.maxAmount}
+                          placeholder="最大金额"
+                          onChange={(event) => setFilters((current) => ({ ...current, maxAmount: event.target.value }))}
+                        />
+                        <Select options={sortOptions} value={filters.sort} onChange={(sort) => setFilters((current) => ({ ...current, sort: sort as LedgerFilters['sort'] }))} />
+                      </div>
+                      <Table
+                        className="ledger-table"
+                        columns={ledgerColumns}
+                        dataSource={pagedLedgerRecords as unknown as Record<string, unknown>[]}
+                        rowKey="id"
+                        striped
+                        emptyText="当前筛选条件下没有流水"
+                        onRow={(row) => ({
+                          role: 'button',
+                          tabIndex: 0,
+                          onClick: () => openDate(String(row.date)),
+                          onKeyDown: (event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              openDate(String(row.date));
+                            }
+                          },
+                        })}
+                      />
+                      <div className="pagination-row">
+                        <Button icon={<ChevronLeft size={16} />} type="primary" disabled={ledgerPage <= 1} onClick={() => setLedgerPage((page) => Math.max(1, page - 1))}>
+                          上一页
+                        </Button>
+                        <span>第 {ledgerPage} / {ledgerPageCount} 页，每页最多 10 条</span>
+                        <Button icon={<ChevronRight size={16} />} type="primary" disabled={ledgerPage >= ledgerPageCount} onClick={() => setLedgerPage((page) => Math.min(ledgerPageCount, page + 1))}>
+                          下一页
+                        </Button>
+                      </div>
                     </div>
                   </Card>
+                </section>
+              ),
+            },
+            {
+              key: 'savings',
+              label: (
+                <span className="tab-label">
+                  <PiggyBank size={18} /> 理财分析
+                </span>
+              ),
+              children: (
+                <section className="panel savings-panel">
+                  <div className="savings-summary">
+                    <Card color="app-green">
+                      <div className="summary-card">
+                        <PiggyBank size={28} />
+                        <span>存款总额</span>
+                        <strong>{formatCurrency(savingsTotals.total)}</strong>
+                      </div>
+                    </Card>
+                    <Card color="app-teal">
+                      <div className="summary-card">
+                        <WalletCards size={28} />
+                        <span>流动存款</span>
+                        <strong>{formatCurrency(savingsTotals.liquid)}</strong>
+                      </div>
+                    </Card>
+                    <Card color="app-orange">
+                      <div className="summary-card">
+                        <Coins size={28} />
+                        <span>固定存款</span>
+                        <strong>{formatCurrency(savingsTotals.fixed)}</strong>
+                      </div>
+                    </Card>
+                  </div>
+
+                  <Card type="dashed">
+                    <div className="savings-form">
+                      <Input
+                        size="large"
+                        value={savingsDraft.name}
+                        placeholder="项目名称，例如活期、定期、零钱通"
+                        onChange={(event) => setSavingsDraft((current) => ({ ...current, name: event.target.value }))}
+                      />
+                      <Select
+                        options={savingTypeOptions}
+                        value={savingsDraft.type}
+                        onChange={(type) => setSavingsDraft((current) => ({ ...current, type: type as SavingType }))}
+                      />
+                      <Input
+                        size="large"
+                        type="number"
+                        min="0"
+                        value={savingsDraft.amount || ''}
+                        prefix="¥"
+                        placeholder="金额"
+                        onChange={(event) => setSavingsDraft((current) => ({ ...current, amount: Number(event.target.value) }))}
+                      />
+                      <Input
+                        size="large"
+                        value={savingsDraft.note}
+                        placeholder="备注"
+                        allowClear
+                        onChange={(event) => setSavingsDraft((current) => ({ ...current, note: event.target.value }))}
+                        onClear={() => setSavingsDraft((current) => ({ ...current, note: '' }))}
+                      />
+                      <Button type="primary" icon={editingSavingsId ? <Edit3 size={18} /> : <Plus size={18} />} loading={loading} onClick={saveSavings}>
+                        {editingSavingsId ? '保存修改' : '添加项目'}
+                      </Button>
+                    </div>
+                  </Card>
+
+                  <div className="savings-list">
+                    {savingsAccounts.length > 0 ? (
+                      savingsAccounts.map((account) => (
+                        <Card key={account.id} color={account.type === 'fixed' ? 'app-orange' : 'app-teal'}>
+                          <div className="savings-item">
+                            <div>
+                              <span>{account.type === 'fixed' ? '固定存款' : '流动存款'}</span>
+                              <strong>{account.name}</strong>
+                              <p>{account.note || '暂未填写备注'}</p>
+                            </div>
+                            <strong>{formatCurrency(account.amount)}</strong>
+                            <div className="record-actions">
+                              <Button icon={<Edit3 size={16} />} onClick={() => editSavings(account)} />
+                              <Button type="primary" danger icon={<Trash2 size={16} />} onClick={() => removeSavings(account.id)} />
+                            </div>
+                          </div>
+                        </Card>
+                      ))
+                    ) : (
+                      <div className="empty-chart">还没有存款项目，先添加一个流动存款或固定存款吧</div>
+                    )}
+                  </div>
                 </section>
               ),
             },
@@ -697,9 +1213,11 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
           open={dialogOpen}
           title={`${selectedDate} 的小账本`}
           width={780}
+          className="app-modal"
           onClose={() => setDialogOpen(false)}
-          footer={<Button onClick={() => setDialogOpen(false)}>关闭</Button>}
+          footer={<Button type="primary" onClick={() => setDialogOpen(false)}>关闭</Button>}
           typewriter={false}
+          typeSpeed={24}
         >
           <div className="modal-layout">
             <div className="record-form">
@@ -749,7 +1267,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                   {editingId ? '保存修改' : '添加记录'}
                 </Button>
                 {editingId && (
-                  <Button onClick={() => {
+                  <Button type="primary" onClick={() => {
                     setDraft(createDraft(selectedDate, categories));
                     setEditingId(null);
                   }}>
@@ -772,14 +1290,14 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                         <p>{record.note || '没有备注'}</p>
                       </div>
                       <div className="record-actions">
-                        <Button icon={<Edit3 size={16} />} onClick={() => editRecord(record)} />
-                        <Button danger icon={<Trash2 size={16} />} loading={loading} onClick={() => removeRecord(record.id)} />
+                        <Button type="primary" icon={<Edit3 size={16} />} onClick={() => editRecord(record)} />
+                        <Button type="primary" danger icon={<Trash2 size={16} color='white' />} loading={loading} onClick={() => removeRecord(record.id)} />
                       </div>
                     </div>
                   </Card>
                 ))
               ) : (
-                <div className="empty-chart">这一天还没有记录，来添一笔吧</div>
+                <div className="empty-chart">这一天还没有记录，来添加一笔吧</div>
               )}
             </div>
           </div>
@@ -788,10 +1306,12 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
         <Modal
           open={categoryDialogOpen}
           title="分类标签管理"
-          width={760}
+          width={980}
+          className="app-modal category-modal"
           onClose={() => setCategoryDialogOpen(false)}
-          footer={<Button onClick={() => setCategoryDialogOpen(false)}>关闭</Button>}
+          footer={<Button type="primary" onClick={() => setCategoryDialogOpen(false)}>关闭</Button>}
           typewriter={false}
+          typeSpeed={24}
         >
           <div className="category-manager">
             <div className="category-form">
@@ -839,7 +1359,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                           iconKey: category.iconKey,
                           color: category.color,
                         })} />
-                        <Button danger icon={<Trash2 size={16} />} onClick={() => removeCategory(category)} />
+                        <Button type="primary" danger icon={<Trash2 size={16} />} onClick={() => removeCategory(category)} />
                       </div>
                     )}
                   </div>

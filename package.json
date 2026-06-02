@@ -1,6 +1,6 @@
 {
   "name": "island-ledger",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Animal-island inspired personal income and expense tracker.",
   "author": "Island Ledger",
@@ -28,6 +28,7 @@
     "wait-on": "^8.0.1"
   },
   "devDependencies": {
+    "@esbuild/win32-x64": "^0.27.7",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "electron": "^39.2.6",

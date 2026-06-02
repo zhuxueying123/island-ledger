@@ -1,5 +1,6 @@
 -- Island Ledger Supabase schema
 -- Run this file in Supabase SQL Editor after creating the project.
+-- Chinese category names use PostgreSQL Unicode escapes to avoid editor encoding issues.
 
 create extension if not exists pgcrypto;
 
@@ -32,6 +33,17 @@ create table if not exists public.ledger_records (
   kind text not null check (kind in ('expense', 'income')),
   category_id uuid references public.categories(id) on delete restrict,
   amount numeric(12, 2) not null check (amount > 0),
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.savings_accounts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  type text not null check (type in ('fixed', 'liquid')),
+  amount numeric(12, 2) not null default 0 check (amount >= 0),
   note text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -103,6 +115,11 @@ create trigger touch_ledger_records_updated_at
 before update on public.ledger_records
 for each row execute procedure public.touch_updated_at();
 
+drop trigger if exists touch_savings_accounts_updated_at on public.savings_accounts;
+create trigger touch_savings_accounts_updated_at
+before update on public.savings_accounts
+for each row execute procedure public.touch_updated_at();
+
 drop trigger if exists prevent_non_admin_role_change on public.profiles;
 create trigger prevent_non_admin_role_change
 before update on public.profiles
@@ -119,6 +136,7 @@ where is_default = false;
 alter table public.profiles enable row level security;
 alter table public.categories enable row level security;
 alter table public.ledger_records enable row level security;
+alter table public.savings_accounts enable row level security;
 
 drop policy if exists "profiles self or admin read" on public.profiles;
 create policy "profiles self or admin read"
@@ -178,19 +196,40 @@ create policy "ledger own delete"
 on public.ledger_records for delete
 using (user_id = auth.uid() or public.is_admin());
 
+drop policy if exists "savings own or admin read" on public.savings_accounts;
+create policy "savings own or admin read"
+on public.savings_accounts for select
+using (user_id = auth.uid() or public.is_admin());
+
+drop policy if exists "savings own insert" on public.savings_accounts;
+create policy "savings own insert"
+on public.savings_accounts for insert
+with check (user_id = auth.uid());
+
+drop policy if exists "savings own update" on public.savings_accounts;
+create policy "savings own update"
+on public.savings_accounts for update
+using (user_id = auth.uid() or public.is_admin())
+with check (user_id = auth.uid() or public.is_admin());
+
+drop policy if exists "savings own delete" on public.savings_accounts;
+create policy "savings own delete"
+on public.savings_accounts for delete
+using (user_id = auth.uid() or public.is_admin());
+
 insert into public.categories (name, icon_key, color, is_default)
 values
-  ('餐饮', 'utensils', '#f7cd67', true),
-  ('饮料', 'coffee', '#82d5bb', true),
-  ('交通', 'bus', '#8ac68a', true),
-  ('购物', 'shopping-bag', '#f8a6b2', true),
-  ('房租', 'home', '#889df0', true),
-  ('娱乐', 'gamepad', '#b77dee', true),
-  ('学习', 'book-open', '#7ec8e3', true),
-  ('医疗', 'heart-pulse', '#fc736d', true),
-  ('工资', 'wallet', '#6cc48f', true),
-  ('副业', 'briefcase', '#d7a95f', true),
-  ('其他', 'tag', '#c6b493', true)
+  (U&'\9910\996E', 'utensils', '#f7cd67', true),
+  (U&'\996E\6599', 'coffee', '#82d5bb', true),
+  (U&'\4EA4\901A', 'bus', '#8ac68a', true),
+  (U&'\8D2D\7269', 'shopping-bag', '#f8a6b2', true),
+  (U&'\623F\79DF', 'home', '#889df0', true),
+  (U&'\5A31\4E50', 'gamepad', '#b77dee', true),
+  (U&'\5B66\4E60', 'book-open', '#7ec8e3', true),
+  (U&'\533B\7597', 'heart-pulse', '#fc736d', true),
+  (U&'\5DE5\8D44', 'wallet', '#6cc48f', true),
+  (U&'\526F\4E1A', 'briefcase', '#d7a95f', true),
+  (U&'\5176\4ED6', 'tag', '#c6b493', true)
 on conflict do nothing;
 
 -- Promote your first admin after registering:
