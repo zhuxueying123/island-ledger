@@ -854,7 +854,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
         <section className="topbar">
           <div>
             <p className="eyebrow">Island Ledger</p>
-            <h1>小岛日常收支记录</h1>
+            <h1>岛民日常收支记录</h1>
           </div>
           <Time />
         </section>
@@ -1172,9 +1172,21 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                         onChange={(event) => setSavingsDraft((current) => ({ ...current, note: event.target.value }))}
                         onClear={() => setSavingsDraft((current) => ({ ...current, note: '' }))}
                       />
-                      <Button type="primary" icon={editingSavingsId ? <Edit3 size={18} /> : <Plus size={18} />} loading={loading} onClick={saveSavings}>
-                        {editingSavingsId ? '保存修改' : '添加项目'}
-                      </Button>
+                      <div className="savings-actions">
+                        <Button icon={editingSavingsId ? <Edit3 size={18} /> : <Plus size={18} />} loading={loading} onClick={saveSavings}>
+                          {editingSavingsId ? '保存修改' : '添加项目'}
+                        </Button>
+                        {editingSavingsId && (
+                          <Button
+                            onClick={() => {
+                              setSavingsDraft(createSavingsDraft());
+                              setEditingSavingsId(null);
+                            }}
+                          >
+                            取消修改
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </Card>
 
@@ -1190,7 +1202,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                             </div>
                             <strong>{formatCurrency(account.amount)}</strong>
                             <div className="record-actions">
-                              <Button icon={<Edit3 size={16} />} onClick={() => editSavings(account)} />
+                              <Button type="primary" icon={<Edit3 size={16} />} onClick={() => editSavings(account)} />
                               <Button type="primary" danger icon={<Trash2 size={16} />} onClick={() => removeSavings(account.id)} />
                             </div>
                           </div>

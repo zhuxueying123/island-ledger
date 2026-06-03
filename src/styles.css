@@ -494,6 +494,8 @@ h2 {
 .record-table {
   display: grid;
   gap: 10px;
+  min-width: 0;
+  width: 100%;
   overflow: visible;
 }
 
@@ -545,6 +547,7 @@ h2 {
 
 .ledger-table {
   width: 100%;
+  min-width: 0;
   overflow: visible;
 }
 
@@ -766,6 +769,13 @@ h2 {
   align-items: center;
 }
 
+.savings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
 .savings-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -897,6 +907,24 @@ h2 {
     grid-template-columns: 1fr;
   }
 
+  .record-table {
+    width: 100%;
+    max-width: 100%;
+    overflow: visible;
+  }
+
+  .ledger-filters {
+    width: 100%;
+    max-width: 100%;
+    overflow: visible;
+  }
+
+  .ledger-filters > *,
+  .ledger-filters [class*="animal-wrapper-"] {
+    width: 100%;
+    max-width: 100%;
+  }
+
   [class*="animal-wrapper-pbOTq"] {
     position: relative;
   }
@@ -924,34 +952,83 @@ h2 {
   }
 
   .ledger-table {
-    overflow-x: auto;
-    scrollbar-color: #82d5bb #fff9df;
-    scrollbar-width: thin;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: visible;
+    overflow-y: visible;
   }
 
-  .ledger-table::-webkit-scrollbar {
-    height: 10px;
-  }
-
-  .ledger-table::-webkit-scrollbar-track {
-    border-radius: 999px;
-    background: #fff9df;
-  }
-
-  .ledger-table::-webkit-scrollbar-thumb {
-    border: 2px solid #fff9df;
-    border-radius: 999px;
-    background: #82d5bb;
+  .ledger-table [class*="animal-wrapper-LJBly"] {
+    width: 100%;
+    max-width: 100%;
+    overflow: visible;
   }
 
   .ledger-table [class*="animal-table-"] {
-    min-width: 560px;
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  .ledger-table [class*="animal-headerCell-"],
+  .ledger-table [class*="animal-cell-"] {
+    padding: 10px 5px;
+    font-size: 0.72rem;
+    line-height: 1.35;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ledger-table [class*="animal-headerCell-"]:nth-child(1),
+  .ledger-table [class*="animal-cell-"]:nth-child(1) {
+    width: 22%;
+  }
+
+  .ledger-table [class*="animal-headerCell-"]:nth-child(2),
+  .ledger-table [class*="animal-cell-"]:nth-child(2) {
+    width: 18%;
+  }
+
+  .ledger-table [class*="animal-headerCell-"]:nth-child(3),
+  .ledger-table [class*="animal-cell-"]:nth-child(3) {
+    width: 34%;
+  }
+
+  .ledger-table [class*="animal-headerCell-"]:nth-child(4),
+  .ledger-table [class*="animal-cell-"]:nth-child(4) {
+    width: 26%;
+  }
+
+  .ledger-table .table-cell-ellipsis {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ledger-table .table-amount {
+    font-size: 0.72rem;
+    line-height: 1.25;
+    text-align: right;
   }
 
   .pagination-row,
   .table-title-row {
     align-items: stretch;
     flex-direction: column;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .pagination-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    justify-items: stretch;
+  }
+
+  .pagination-row span {
+    display: block;
+    width: 100%;
+    text-align: center;
+    overflow-wrap: anywhere;
   }
 
   .record-item,
