@@ -1,6 +1,7 @@
 export type RecordKind = 'expense' | 'income';
 export type UserRole = 'user' | 'admin';
 export type SavingType = 'fixed' | 'liquid';
+export type BudgetScope = 'total' | 'category';
 
 export type LedgerRecord = {
   id: string;
@@ -45,6 +46,36 @@ export type SavingsAccount = {
 };
 
 export type DraftSavingsAccount = Omit<SavingsAccount, 'id'>;
+
+export type Budget = {
+  id: string;
+  userId?: string;
+  periodStart: string;
+  periodEnd: string;
+  scope: BudgetScope;
+  categoryId?: string;
+  amount: number;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type DraftBudget = Omit<Budget, 'id'>;
+
+export type SavingsGoal = {
+  id: string;
+  userId?: string;
+  name: string;
+  targetAmount: number;
+  currentAmount: number;
+  iconKey: string;
+  color: string;
+  note: string;
+  dueDate?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type DraftSavingsGoal = Omit<SavingsGoal, 'id'>;
 
 export type AuthUser = {
   id: string;

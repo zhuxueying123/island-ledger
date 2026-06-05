@@ -1,10 +1,12 @@
 import type {
   AuthSession,
+  Budget,
   Category,
   LedgerRecord,
   Profile,
   RecordKind,
   SavingsAccount,
+  SavingsGoal,
   SavingType,
 } from '../types';
 
@@ -132,6 +134,36 @@ function mapSavingsAccount(row: Record<string, unknown>): SavingsAccount {
   };
 }
 
+function mapBudget(row: Record<string, unknown>): Budget {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    periodStart: String(row.period_start),
+    periodEnd: String(row.period_end),
+    scope: row.scope === 'category' ? 'category' : 'total',
+    categoryId: row.category_id ? String(row.category_id) : undefined,
+    amount: Number(row.amount),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+function mapSavingsGoal(row: Record<string, unknown>): SavingsGoal {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    name: String(row.name),
+    targetAmount: Number(row.target_amount),
+    currentAmount: Number(row.current_amount),
+    iconKey: String(row.icon_key ?? 'piggy-bank'),
+    color: String(row.color ?? '#82d5bb'),
+    note: String(row.note ?? ''),
+    dueDate: row.due_date ? String(row.due_date) : undefined,
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
 function toRecordPayload(record: Omit<LedgerRecord, 'id' | 'category'>, userId: string) {
   return {
     user_id: userId,
@@ -150,6 +182,30 @@ function toSavingsPayload(account: Omit<SavingsAccount, 'id'>, userId: string) {
     type: account.type,
     amount: account.amount,
     note: account.note ?? '',
+  };
+}
+
+function toBudgetPayload(budget: Omit<Budget, 'id'>, userId: string) {
+  return {
+    user_id: budget.userId ?? userId,
+    period_start: budget.periodStart,
+    period_end: budget.periodEnd,
+    scope: budget.scope,
+    category_id: budget.scope === 'category' ? budget.categoryId : null,
+    amount: budget.amount,
+  };
+}
+
+function toSavingsGoalPayload(goal: Omit<SavingsGoal, 'id'>, userId: string) {
+  return {
+    user_id: goal.userId ?? userId,
+    name: goal.name,
+    target_amount: goal.targetAmount,
+    current_amount: goal.currentAmount,
+    icon_key: goal.iconKey,
+    color: goal.color,
+    note: goal.note ?? '',
+    due_date: goal.dueDate || null,
   };
 }
 
@@ -425,6 +481,90 @@ export const savingsService = {
 
   async remove(session: AuthSession, id: string) {
     await request(`/rest/v1/savings_accounts?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
+export const budgetService = {
+  async list(session: AuthSession, userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/budgets?select=*&order=period_start.desc,scope.asc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map(mapBudget);
+  },
+
+  async create(session: AuthSession, budget: Omit<Budget, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/budgets',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toBudgetPayload(budget, session.user.id)),
+      },
+      session,
+    );
+    return mapBudget(rows[0]);
+  },
+
+  async update(session: AuthSession, id: string, budget: Omit<Budget, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/budgets?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toBudgetPayload(budget, budget.userId ?? session.user.id)),
+      },
+      session,
+    );
+    return mapBudget(rows[0]);
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/budgets?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
+export const savingsGoalService = {
+  async list(session: AuthSession, userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/savings_goals?select=*&order=created_at.desc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map(mapSavingsGoal);
+  },
+
+  async create(session: AuthSession, goal: Omit<SavingsGoal, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/savings_goals',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toSavingsGoalPayload(goal, session.user.id)),
+      },
+      session,
+    );
+    return mapSavingsGoal(rows[0]);
+  },
+
+  async update(session: AuthSession, id: string, goal: Omit<SavingsGoal, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/savings_goals?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toSavingsGoalPayload(goal, goal.userId ?? session.user.id)),
+      },
+      session,
+    );
+    return mapSavingsGoal(rows[0]);
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/savings_goals?id=eq.${id}`, { method: 'DELETE' }, session);
   },
 };
 

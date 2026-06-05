@@ -46,16 +46,23 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AnalysisDashboard } from './components/AnalysisDashboard';
+import { BudgetModal } from './components/BudgetModal';
+import { IslandPagination } from './components/IslandPagination';
+import { SavingsGoalModal } from './components/SavingsGoalModal';
 import {
   authService,
+  budgetService,
   categoryService,
   isSupabaseConfigured,
   ledgerService,
   profileService,
+  savingsGoalService,
   savingsService,
 } from './lib/supabaseClient';
 import type {
   AuthSession,
+  Budget,
   Category,
   DraftRecord,
   DraftSavingsAccount,
@@ -64,6 +71,7 @@ import type {
   Profile,
   RecordKind,
   SavingsAccount,
+  SavingsGoal,
   SavingType,
 } from './types';
 
@@ -290,10 +298,16 @@ function App() {
   const [categories, setCategories] = useState<Category[]>(localFallbackCategories);
   const [records, setRecords] = useState<LedgerRecord[]>([]);
   const [savingsAccounts, setSavingsAccounts] = useState<SavingsAccount[]>([]);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
+  const [activeTab, setActiveTab] = useState('calendar');
   const [monthKey, setMonthKey] = useState(toMonthKey(new Date()));
   const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
+  const [budgetDialogOpen, setBudgetDialogOpen] = useState(false);
+  const [goalDialogOpen, setGoalDialogOpen] = useState(false);
   const [draft, setDraft] = useState<DraftRecord>(createDraft(todayKey, localFallbackCategories));
   const [editingId, setEditingId] = useState<string | null>(null);
   const [categoryDraft, setCategoryDraft] = useState({ id: '', name: '', iconKey: 'tag', color: colorOptions[0] });
@@ -346,6 +360,20 @@ function App() {
         setSavingsAccounts(nextSavings);
       } catch {
         setSavingsAccounts([]);
+      }
+
+      try {
+        const nextBudgets = await budgetService.list(authSession, targetUserId);
+        setBudgets(nextBudgets);
+      } catch {
+        setBudgets([]);
+      }
+
+      try {
+        const nextSavingsGoals = await savingsGoalService.list(authSession, targetUserId);
+        setSavingsGoals(nextSavingsGoals);
+      } catch {
+        setSavingsGoals([]);
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '加载云端数据失败。');
@@ -400,6 +428,11 @@ function App() {
   const periodRecords = useMemo(() => {
     return records.filter((record) => record.date >= dateRange.start && record.date <= dateRange.end);
   }, [records, dateRange]);
+
+  const previousSalaryRange = useMemo(() => getRangeForPreset('previous-salary'), []);
+  const previousPeriodRecords = useMemo(() => {
+    return records.filter((record) => record.date >= previousSalaryRange.start && record.date <= previousSalaryRange.end);
+  }, [records, previousSalaryRange]);
 
   const filteredLedgerRecords = useMemo(() => {
     const minAmount = filters.minAmount ? Number(filters.minAmount) : null;
@@ -511,7 +544,7 @@ function App() {
   }, [dateRange, periodRecords]);
 
   const selectedRecords = records
-    .filter((record) => record.date === selectedDate)
+    .filter((record) => record.date === selectedDate && (!selectedRecordId || record.id === selectedRecordId))
     .sort((a, b) => b.id.localeCompare(a.id));
 
   const savingsTotals = useMemo(() => {
@@ -555,6 +588,8 @@ function App() {
     setProfiles([]);
     setRecords([]);
     setSavingsAccounts([]);
+    setBudgets([]);
+    setSavingsGoals([]);
   };
 
   const changeMonth = (delta: number) => {
@@ -564,8 +599,16 @@ function App() {
 
   const openDate = (date: string) => {
     setSelectedDate(date);
+    setSelectedRecordId(null);
     setDraft(createDraft(date, categories));
     setEditingId(null);
+    setDialogOpen(true);
+  };
+
+  const openRecord = (record: LedgerRecord) => {
+    setSelectedDate(record.date);
+    setSelectedRecordId(record.id);
+    editRecord(record);
     setDialogOpen(true);
   };
 
@@ -620,6 +663,11 @@ function App() {
     try {
       await ledgerService.remove(session, id);
       await refreshData(session, activeUserId);
+      if (selectedRecordId === id) {
+        setSelectedRecordId(null);
+        setDraft(createDraft(selectedDate, categories));
+        setEditingId(null);
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '删除记录失败。');
     } finally {
@@ -724,6 +772,91 @@ function App() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const saveBudget = async (budget: Omit<Budget, 'id'>, id?: string) => {
+    if (!session || budget.amount < 0) {
+      return;
+    }
+
+    setLoadingText('正在保存预算...');
+    setLoading(true);
+    setMessage('');
+    try {
+      if (id) {
+        await budgetService.update(session, id, budget);
+      } else {
+        await budgetService.create(session, budget);
+      }
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存预算失败，请确认已运行 supabase-analysis-migration.sql。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeBudget = async (id: string) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在删除预算...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await budgetService.remove(session, id);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '删除预算失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveSavingsGoal = async (goal: Omit<SavingsGoal, 'id'>, id?: string) => {
+    if (!session || !goal.name.trim() || goal.targetAmount < 0 || goal.currentAmount < 0) {
+      return;
+    }
+
+    setLoadingText('正在保存存款目标...');
+    setLoading(true);
+    setMessage('');
+    try {
+      if (id) {
+        await savingsGoalService.update(session, id, goal);
+      } else {
+        await savingsGoalService.create(session, goal);
+      }
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存存款目标失败，请确认已运行 supabase-analysis-migration.sql。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeSavingsGoal = async (id: string) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在删除存款目标...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await savingsGoalService.remove(session, id);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '删除存款目标失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openCategoryRecords = (categoryId: string) => {
+    setFilters((current) => ({ ...current, kind: 'expense', categoryId }));
+    setActiveTab('data');
   };
 
   const importLegacyRecords = async () => {
@@ -906,6 +1039,8 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
         </section>
 
         <Tabs
+          activeKey={activeTab}
+          onChange={setActiveTab}
           items={[
             {
               key: 'calendar',
@@ -957,6 +1092,31 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                     })}
                   </div>
                 </section>
+              ),
+            },
+            {
+              key: 'analysis',
+              label: (
+                <span className="tab-label">
+                  <ListChecks size={18} /> 分析
+                </span>
+              ),
+              children: (
+                <AnalysisDashboard
+                  records={periodRecords}
+                  previousRecords={previousPeriodRecords}
+                  categories={categories}
+                  budgets={budgets}
+                  savingsGoals={savingsGoals}
+                  dateRange={dateRange}
+                  rangePreset={rangePreset}
+                  rangeOptions={rangeOptions}
+                  formatCurrency={formatCurrency}
+                  onRangePresetChange={handleRangePreset}
+                  onOpenBudgetModal={() => setBudgetDialogOpen(true)}
+                  onOpenGoalModal={() => setGoalDialogOpen(true)}
+                  onOpenCategoryRecords={openCategoryRecords}
+                />
               ),
             },
             {
@@ -1086,24 +1246,22 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                         onRow={(row) => ({
                           role: 'button',
                           tabIndex: 0,
-                          onClick: () => openDate(String(row.date)),
+                          onClick: () => openRecord(row as unknown as LedgerRecord),
                           onKeyDown: (event) => {
                             if (event.key === 'Enter' || event.key === ' ') {
                               event.preventDefault();
-                              openDate(String(row.date));
+                              openRecord(row as unknown as LedgerRecord);
                             }
                           },
                         })}
                       />
-                      <div className="pagination-row">
-                        <Button icon={<ChevronLeft size={16} />} type="primary" disabled={ledgerPage <= 1} onClick={() => setLedgerPage((page) => Math.max(1, page - 1))}>
-                          上一页
-                        </Button>
-                        <span>第 {ledgerPage} / {ledgerPageCount} 页，每页最多 10 条</span>
-                        <Button icon={<ChevronRight size={16} />} type="primary" disabled={ledgerPage >= ledgerPageCount} onClick={() => setLedgerPage((page) => Math.min(ledgerPageCount, page + 1))}>
-                          下一页
-                        </Button>
-                      </div>
+                      <IslandPagination
+                        current={ledgerPage}
+                        total={ledgerPageCount}
+                        pageSize={PAGE_SIZE}
+                        totalItems={filteredLedgerRecords.length}
+                        onChange={setLedgerPage}
+                      />
                     </div>
                   </Card>
                 </section>
@@ -1216,7 +1374,6 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               ),
             },
           ]}
-          defaultActiveKey="calendar"
         />
 
         <Footer type="tree" />
@@ -1225,7 +1382,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
           open={dialogOpen}
           title={`${selectedDate} 的小账本`}
           width={780}
-          className="app-modal"
+          className="app-modal record-modal"
           onClose={() => setDialogOpen(false)}
           footer={<Button type="primary" onClick={() => setDialogOpen(false)}>关闭</Button>}
           typewriter={false}
@@ -1314,6 +1471,28 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
             </div>
           </div>
         </Modal>
+
+        <BudgetModal
+          open={budgetDialogOpen}
+          categories={categories}
+          budgets={budgets}
+          periodStart={dateRange.start}
+          periodEnd={dateRange.end}
+          loading={loading}
+          onClose={() => setBudgetDialogOpen(false)}
+          onSaveBudget={saveBudget}
+          onRemoveBudget={removeBudget}
+        />
+
+        <SavingsGoalModal
+          open={goalDialogOpen}
+          goals={savingsGoals}
+          loading={loading}
+          colorOptions={colorOptions}
+          onClose={() => setGoalDialogOpen(false)}
+          onSaveGoal={saveSavingsGoal}
+          onRemoveGoal={removeSavingsGoal}
+        />
 
         <Modal
           open={categoryDialogOpen}
