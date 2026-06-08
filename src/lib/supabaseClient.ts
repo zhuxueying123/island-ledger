@@ -2,6 +2,7 @@ import type {
   AuthSession,
   Budget,
   Category,
+  CategoryTag,
   LedgerRecord,
   Profile,
   RecordKind,
@@ -106,15 +107,32 @@ function mapCategory(row: Record<string, unknown>): Category {
   };
 }
 
-function mapRecord(row: Record<string, unknown>, categories: Category[]): LedgerRecord {
+function mapCategoryTag(row: Record<string, unknown>): CategoryTag {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : null,
+    categoryId: String(row.category_id),
+    name: String(row.name),
+    iconKey: String(row.icon_key ?? 'tag'),
+    color: String(row.color ?? '#82d5bb'),
+    isDefault: Boolean(row.is_default),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+  };
+}
+
+function mapRecord(row: Record<string, unknown>, categories: Category[], categoryTags: CategoryTag[] = []): LedgerRecord {
   const categoryId = row.category_id ? String(row.category_id) : undefined;
   const category = categories.find((item) => item.id === categoryId);
+  const categoryTagId = row.category_tag_id ? String(row.category_tag_id) : undefined;
+  const categoryTag = categoryTags.find((item) => item.id === categoryTagId);
   return {
     id: String(row.id),
     userId: row.user_id ? String(row.user_id) : undefined,
     date: String(row.date),
     kind: (row.kind === 'income' ? 'income' : 'expense') as RecordKind,
     categoryId,
+    categoryTagId,
+    categoryTag: categoryTag?.name,
     category: category?.name ?? '其他',
     amount: Number(row.amount),
     note: String(row.note ?? ''),
@@ -170,6 +188,7 @@ function toRecordPayload(record: Omit<LedgerRecord, 'id' | 'category'>, userId: 
     date: record.date,
     kind: record.kind,
     category_id: record.categoryId,
+    category_tag_id: record.categoryTagId || null,
     amount: record.amount,
     note: record.note ?? '',
   };
@@ -371,15 +390,68 @@ export const categoryService = {
   },
 };
 
+export const categoryTagService = {
+  async list(session: AuthSession) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/category_tags?select=*&order=is_default.desc,name.asc',
+      undefined,
+      session,
+    );
+    return rows.map(mapCategoryTag);
+  },
+
+  async create(session: AuthSession, input: Pick<CategoryTag, 'categoryId' | 'name' | 'iconKey' | 'color'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/category_tags',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          user_id: session.user.id,
+          category_id: input.categoryId,
+          name: input.name,
+          icon_key: input.iconKey,
+          color: input.color,
+          is_default: false,
+        }),
+      },
+      session,
+    );
+    return mapCategoryTag(rows[0]);
+  },
+
+  async update(session: AuthSession, id: string, input: Pick<CategoryTag, 'categoryId' | 'name' | 'iconKey' | 'color'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/category_tags?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          category_id: input.categoryId,
+          name: input.name,
+          icon_key: input.iconKey,
+          color: input.color,
+        }),
+      },
+      session,
+    );
+    return mapCategoryTag(rows[0]);
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/category_tags?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
 export const ledgerService = {
-  async list(session: AuthSession, categories: Category[], userId?: string | null) {
+  async list(session: AuthSession, categories: Category[], categoryTags: CategoryTag[] = [], userId?: string | null) {
     const userFilter = userId ? `&user_id=eq.${userId}` : '';
     const rows = await request<Record<string, unknown>[]>(
       `/rest/v1/ledger_records?select=*&order=date.desc,created_at.desc${userFilter}`,
       undefined,
       session,
     );
-    return rows.map((row) => mapRecord(row, categories));
+    return rows.map((row) => mapRecord(row, categories, categoryTags));
   },
 
   async create(session: AuthSession, record: Omit<LedgerRecord, 'id' | 'category'>) {
@@ -410,35 +482,6 @@ export const ledgerService = {
 
   async remove(session: AuthSession, id: string) {
     await request(`/rest/v1/ledger_records?id=eq.${id}`, { method: 'DELETE' }, session);
-  },
-
-  async importLegacy(session: AuthSession, records: LedgerRecord[], categories: Category[]) {
-    const fallback = categories.find((category) => category.name === '其他') ?? categories[0];
-    const payload = records.map((record) => {
-      const category = categories.find((item) => item.name === record.category) ?? fallback;
-      return {
-        user_id: session.user.id,
-        date: record.date,
-        kind: record.kind,
-        category_id: category?.id,
-        amount: record.amount,
-        note: record.note ?? '',
-      };
-    });
-
-    if (payload.length === 0) {
-      return;
-    }
-
-    await request(
-      '/rest/v1/ledger_records',
-      {
-        method: 'POST',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify(payload),
-      },
-      session,
-    );
   },
 };
 

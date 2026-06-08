@@ -784,7 +784,7 @@ h2 {
 
 .ledger-filters {
   display: grid;
-  grid-template-columns: 118px 168px minmax(210px, 1fr) 128px 128px 154px;
+  grid-template-columns: 118px 118px 128px  minmax(168px, 1fr) 128px 128px 118px;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -807,7 +807,7 @@ h2 {
   bottom: auto !important;
   width: 100% !important;
   min-width: 100% !important;
-  max-height: 260px;
+  max-height: 600px;
   margin: 6px 0 0 !important;
   overflow: visible !important;
   transform: none !important;
@@ -963,6 +963,41 @@ h2 {
   min-width: 0;
 }
 
+.two-level-category-manager {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.category-panel {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  border: 2px dashed rgba(199, 179, 126, 0.54);
+  border-radius: 28px;
+  background: rgba(255, 249, 223, 0.56);
+  padding: 16px;
+  overflow: visible;
+}
+
+.category-panel-title {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px;
+  color: #725d42;
+}
+
+.category-panel-title h3 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.category-panel-title span {
+  color: #90785b;
+  font-weight: 900;
+}
+
 .category-form {
   display: grid;
   grid-template-columns: minmax(220px, 1fr) 170px minmax(230px, 1fr) auto;
@@ -970,10 +1005,36 @@ h2 {
   align-items: center;
 }
 
+.category-editor-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, auto);
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+  overflow: visible;
+}
+
+.category-editor-form > :first-child {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.category-editor-form > .swatch-row {
+  grid-column: 1 / -1;
+}
+
+.category-editor-form > button,
+.category-editor-form > [class*="animal-button-"] {
+  justify-self: stretch;
+  min-width: 150px;
+  white-space: nowrap;
+}
+
 .swatch-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
 .color-swatch {
@@ -1000,6 +1061,11 @@ h2 {
   scrollbar-width: thin;
 }
 
+.two-level-category-manager .category-list {
+  grid-template-columns: 1fr;
+  max-height: min(46vh, 420px);
+}
+
 .category-list::-webkit-scrollbar {
   width: 10px;
 }
@@ -1021,6 +1087,7 @@ h2 {
 
 .category-modal [class*="animal-body-"] {
   width: 100%;
+  max-height: 76vh;
   overflow-y: auto;
   scrollbar-color: #82d5bb #fff9df;
   scrollbar-width: thin;
@@ -1043,9 +1110,19 @@ h2 {
 
 .category-item {
   display: grid;
-  grid-template-columns: auto 1fr auto auto;
-  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
   align-items: center;
+  min-width: 0;
+  border-radius: 26px;
+  padding: 6px;
+  cursor: pointer;
+}
+
+.category-item.selected {
+  background: rgba(130, 213, 187, 0.18);
+  outline: 2px dashed rgba(47, 140, 122, 0.38);
+  outline-offset: 2px;
 }
 
 .category-badge {
@@ -1058,9 +1135,28 @@ h2 {
   color: #fff;
 }
 
-.category-item small {
+.category-item-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.category-item-main strong,
+.category-item-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-item small,
+.category-item-main small {
   color: #90785b;
   font-weight: 900;
+}
+
+.category-item .record-actions {
+  justify-content: flex-end;
+  min-width: max-content;
 }
 
 .savings-panel {
@@ -1117,8 +1213,10 @@ h2 {
   .analysis-grid,
   .savings-summary,
   .data-panel,
+  .two-level-category-manager,
   .record-form,
   .category-form,
+  .category-editor-form,
   .category-list,
   .budget-category-editor,
   .goal-editor-form,
@@ -1129,6 +1227,10 @@ h2 {
   .analysis-grid > [class*="animal-card-"]:first-child,
   .analysis-grid > [class*="animal-card-"]:last-child {
     grid-column: auto;
+  }
+
+  .two-level-category-manager .category-list {
+    max-height: 360px;
   }
 }
 
@@ -1224,8 +1326,29 @@ h2 {
 
   .range-filter,
   .ledger-filters,
-  .savings-form {
+  .savings-form,
+  .category-editor-form {
     grid-template-columns: 1fr;
+  }
+
+  .category-panel {
+    padding: 12px;
+  }
+
+  .category-panel-title {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .category-editor-form > button,
+  .category-editor-form > [class*="animal-button-"] {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .two-level-category-manager .category-list {
+    max-height: 300px;
   }
 
   .analysis-range,

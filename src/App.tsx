@@ -54,6 +54,7 @@ import {
   authService,
   budgetService,
   categoryService,
+  categoryTagService,
   isSupabaseConfigured,
   ledgerService,
   profileService,
@@ -64,10 +65,10 @@ import type {
   AuthSession,
   Budget,
   Category,
+  CategoryTag,
   DraftRecord,
   DraftSavingsAccount,
   LedgerRecord,
-  LegacyImportState,
   Profile,
   RecordKind,
   SavingsAccount,
@@ -79,13 +80,28 @@ type RangePreset = 'salary' | 'previous-salary' | 'month' | 'last30' | 'custom';
 type LedgerFilters = {
   kind: 'all' | RecordKind;
   categoryId: string;
+  categoryTagId: string;
   keyword: string;
   minAmount: string;
   maxAmount: string;
   sort: 'newest' | 'oldest' | 'amount-desc';
 };
 
-const DEFAULT_CATEGORY_NAMES = ['餐饮', '饮料', '交通', '购物', '房租', '娱乐', '学习', '医疗', '工资', '副业', '其他'];
+const DEFAULT_CATEGORY_NAMES = [
+  '\u9910\u996e',
+  '\u996e\u6599',
+  '\u4ea4\u901a',
+  '\u8d2d\u7269',
+  '\u623f\u79df',
+  '\u5a31\u4e50',
+  '\u5b66\u4e60',
+  '\u533b\u7597',
+  '\u5de5\u8d44',
+  '\u526f\u4e1a',
+  'IT',
+  '\u8f66\u8d37',
+  '\u5176\u4ed6',
+];
 const kindOptions = [
   { key: 'expense', label: '支出' },
   { key: 'income', label: '收入' },
@@ -125,7 +141,6 @@ const iconOptions = [
 ];
 const colorOptions = ['#82d5bb', '#f7cd67', '#e59266', '#889df0', '#f8a6b2', '#8ac68a', '#b77dee', '#fc736d', '#c6b493'];
 const pieColors = ['#82d5bb', '#f7cd67', '#e59266', '#889df0', '#f8a6b2', '#8ac68a', '#b77dee', '#fc736d'];
-const IMPORT_MARKER = 'island-ledger-legacy-imported';
 const PAGE_SIZE = 10;
 
 const iconMap = {
@@ -154,22 +169,24 @@ const localFallbackCategories: Category[] = DEFAULT_CATEGORY_NAMES.map((name, in
   id: `local-${name}`,
   userId: null,
   name,
-  iconKey: name === '饮料' ? 'coffee' : 'tag',
+  iconKey: name === '\u9910\u996e' ? 'utensils' : name === '\u996e\u6599' ? 'coffee' : name === '\u4ea4\u901a' ? 'bus' : name === '\u8d2d\u7269' ? 'shopping-bag' : name === '\u623f\u79df' ? 'home' : name === '\u5a31\u4e50' ? 'gamepad' : name === '\u5b66\u4e60' ? 'book-open' : name === '\u533b\u7597' ? 'heart-pulse' : name === '\u5de5\u8d44' ? 'wallet' : name === '\u526f\u4e1a' ? 'briefcase' : 'tag',
   color: colorOptions[index % colorOptions.length],
   isDefault: true,
 }));
 
 function getCategoryByName(categories: Category[], name: string) {
-  return categories.find((category) => category.name === name) ?? categories.find((category) => category.name === '其他') ?? categories[0];
+  return categories.find((category) => category.name === name) ?? categories.find((category) => category.name === '\u5176\u4ed6') ?? categories[0];
 }
 
 const createDraft = (date: string, categories: Category[]): DraftRecord => {
-  const category = getCategoryByName(categories, '餐饮');
+  const category = getCategoryByName(categories, '\u9910\u996e');
   return {
     date,
     kind: 'expense',
     categoryId: category?.id,
-    category: category?.name ?? '餐饮',
+    category: category?.name ?? '\u9910\u996e',
+    categoryTagId: undefined,
+    categoryTag: undefined,
     amount: 0,
     note: '',
   };
@@ -181,9 +198,6 @@ const createSavingsDraft = (): DraftSavingsAccount => ({
   amount: 0,
   note: '',
 });
-
-const legacyKey = (record: Pick<LedgerRecord, 'date' | 'kind' | 'category' | 'amount' | 'note'>) =>
-  [record.date, record.kind, record.category, Number(record.amount).toFixed(2), record.note ?? ''].join('|');
 
 function getMonthDays(monthKey: string) {
   const [year, month] = monthKey.split('-').map(Number);
@@ -258,19 +272,7 @@ function getRangeForPreset(preset: RangePreset) {
   return getSalaryRange(now);
 }
 
-function uniqueLegacyRecords(records: LedgerRecord[]) {
-  const seen = new Set<string>();
-  return records.filter((record) => {
-    const key = legacyKey(record);
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
-}
-
-function categoryIcon(category: Category, size = 18) {
+function categoryIcon(category: { iconKey: string }, size = 18) {
   const Icon = iconMap[category.iconKey as keyof typeof iconMap] ?? Tag;
   return <Icon size={size} />;
 }
@@ -296,6 +298,7 @@ function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [selectedUserId, setSelectedUserId] = useState('self');
   const [categories, setCategories] = useState<Category[]>(localFallbackCategories);
+  const [categoryTags, setCategoryTags] = useState<CategoryTag[]>([]);
   const [records, setRecords] = useState<LedgerRecord[]>([]);
   const [savingsAccounts, setSavingsAccounts] = useState<SavingsAccount[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
@@ -311,6 +314,8 @@ function App() {
   const [draft, setDraft] = useState<DraftRecord>(createDraft(todayKey, localFallbackCategories));
   const [editingId, setEditingId] = useState<string | null>(null);
   const [categoryDraft, setCategoryDraft] = useState({ id: '', name: '', iconKey: 'tag', color: colorOptions[0] });
+  const [selectedCategoryForTags, setSelectedCategoryForTags] = useState('');
+  const [categoryTagDraft, setCategoryTagDraft] = useState({ id: '', categoryId: '', name: '', iconKey: 'tag', color: colorOptions[0] });
   const [savingsDraft, setSavingsDraft] = useState<DraftSavingsAccount>(createSavingsDraft());
   const [editingSavingsId, setEditingSavingsId] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
@@ -326,13 +331,13 @@ function App() {
   const [filters, setFilters] = useState<LedgerFilters>({
     kind: 'all',
     categoryId: 'all',
+    categoryTagId: 'all',
     keyword: '',
     minAmount: '',
     maxAmount: '',
     sort: 'newest',
   });
   const [ledgerPage, setLedgerPage] = useState(1);
-  const [legacyImport, setLegacyImport] = useState<LegacyImportState>({ available: false, count: 0, imported: false });
 
   const isAdmin = profile?.role === 'admin';
   const activeUserId = isAdmin && selectedUserId !== 'self' && selectedUserId !== 'all' ? selectedUserId : undefined;
@@ -349,9 +354,16 @@ function App() {
       const nextProfile = await profileService.getCurrent(authSession);
       const nextCategories = await categoryService.list(authSession);
       const nextProfiles = nextProfile.role === 'admin' ? await profileService.listAll(authSession) : [];
-      const nextRecords = await ledgerService.list(authSession, nextCategories, targetUserId);
+      let nextCategoryTags: CategoryTag[] = [];
+      try {
+        nextCategoryTags = await categoryTagService.list(authSession);
+      } catch {
+        nextCategoryTags = [];
+      }
+      const nextRecords = await ledgerService.list(authSession, nextCategories, nextCategoryTags, targetUserId);
       setProfile(nextProfile);
       setCategories(nextCategories.length > 0 ? nextCategories : localFallbackCategories);
+      setCategoryTags(nextCategoryTags);
       setProfiles(nextProfiles);
       setRecords(nextRecords);
 
@@ -390,19 +402,6 @@ function App() {
     }
   }, []);
 
-  useEffect(() => {
-    const detectLegacy = async () => {
-      const imported = localStorage.getItem(IMPORT_MARKER) === 'true';
-      const browserRecords = JSON.parse(localStorage.getItem('island-ledger-records') || '[]') as LedgerRecord[];
-      const electronRecords = window.ledgerApi ? await window.ledgerApi.load() : [];
-      const legacyRecords = uniqueLegacyRecords([...browserRecords, ...electronRecords]);
-      const existingKeys = new Set(records.map(legacyKey));
-      const recordsToImport = legacyRecords.filter((record) => !existingKeys.has(legacyKey(record)));
-      setLegacyImport({ available: recordsToImport.length > 0 && !imported, count: recordsToImport.length, imported });
-    };
-
-    void detectLegacy();
-  }, [session, records]);
 
   useEffect(() => {
     if (!session || !isAdmin) {
@@ -413,11 +412,37 @@ function App() {
 
   useEffect(() => {
     setLedgerPage(1);
-  }, [dateRange.start, dateRange.end, filters.kind, filters.categoryId, filters.keyword, filters.minAmount, filters.maxAmount, filters.sort]);
+  }, [dateRange.start, dateRange.end, filters.kind, filters.categoryId, filters.categoryTagId, filters.keyword, filters.minAmount, filters.maxAmount, filters.sort]);
+
+  useEffect(() => {
+    if (categories.length === 0) {
+      setSelectedCategoryForTags('');
+      return;
+    }
+    if (!selectedCategoryForTags || !categories.some((category) => category.id === selectedCategoryForTags)) {
+      const shopping = categories.find((category) => category.name === '\u8d2d\u7269');
+      setSelectedCategoryForTags(shopping?.id ?? categories[0].id);
+    }
+  }, [categories, selectedCategoryForTags]);
+
+  useEffect(() => {
+    if (!selectedCategoryForTags || categoryTagDraft.id) {
+      return;
+    }
+    setCategoryTagDraft((current) => (
+      current.categoryId === selectedCategoryForTags ? current : { ...current, categoryId: selectedCategoryForTags }
+    ));
+  }, [selectedCategoryForTags, categoryTagDraft.id]);
 
   const monthRecords = useMemo(() => records.filter((record) => record.date.startsWith(monthKey)), [records, monthKey]);
   const days = useMemo(() => getMonthDays(monthKey), [monthKey]);
   const categoryOptions = categories.map((category) => ({ key: category.id, label: category.name }));
+  const currentCategoryTags = categoryTags.filter((tag) => tag.categoryId === draft.categoryId);
+  const categoryTagOptions = currentCategoryTags.map((tag) => ({ key: tag.id, label: tag.name }));
+  const filteredTagPool = filters.categoryId === 'all' ? categoryTags : categoryTags.filter((tag) => tag.categoryId === filters.categoryId);
+  const filterCategoryTagOptions = [{ key: 'all', label: '全部子标签' }, ...filteredTagPool.map((tag) => ({ key: tag.id, label: tag.name }))];
+  const selectedTagCategory = selectedCategoryForTags || categories[0]?.id || '';
+  const selectedCategoryTags = categoryTags.filter((tag) => tag.categoryId === selectedTagCategory);
   const filterCategoryOptions = [{ key: 'all', label: '全部分类' }, ...categoryOptions];
   const userOptions = [
     { key: 'self', label: '我的账本' },
@@ -445,13 +470,16 @@ function App() {
       if (filters.categoryId !== 'all' && record.categoryId !== filters.categoryId) {
         return false;
       }
+      if (filters.categoryTagId !== 'all' && record.categoryTagId !== filters.categoryTagId) {
+        return false;
+      }
       if (minAmount !== null && record.amount < minAmount) {
         return false;
       }
       if (maxAmount !== null && record.amount > maxAmount) {
         return false;
       }
-      if (keyword && !`${record.category} ${record.note} ${record.date}`.toLowerCase().includes(keyword)) {
+      if (keyword && !`${record.category} ${record.categoryTag ?? ''} ${record.note} ${record.date}`.toLowerCase().includes(keyword)) {
         return false;
       }
       return true;
@@ -480,7 +508,10 @@ function App() {
       title: '分类',
       dataIndex: 'category',
       width: 120,
-      render: (value) => <span className="table-cell-ellipsis">{String(value ?? '')}</span>,
+      render: (value, row) => {
+        const record = row as unknown as LedgerRecord;
+        return <span className="table-cell-ellipsis">{record.categoryTag ? `${String(value ?? '')} \u00b7 ${record.categoryTag}` : String(value ?? '')}</span>;
+      },
     },
     {
       title: '备注',
@@ -586,6 +617,7 @@ function App() {
     setSession(null);
     setProfile(null);
     setProfiles([]);
+    setCategoryTags([]);
     setRecords([]);
     setSavingsAccounts([]);
     setBudgets([]);
@@ -619,6 +651,8 @@ function App() {
       kind: record.kind,
       categoryId: record.categoryId,
       category: record.category,
+      categoryTagId: record.categoryTagId,
+      categoryTag: record.categoryTag,
       amount: record.amount,
       note: record.note,
     });
@@ -634,7 +668,8 @@ function App() {
     setLoading(true);
     setMessage('');
     const category = categories.find((item) => item.id === draft.categoryId);
-    const payload = { ...draft, category: category?.name ?? draft.category };
+    const categoryTag = categoryTags.find((item) => item.id === draft.categoryTagId && item.categoryId === draft.categoryId);
+    const payload = { ...draft, category: category?.name ?? draft.category, categoryTagId: categoryTag?.id, categoryTag: categoryTag?.name };
 
     try {
       if (editingId) {
@@ -716,6 +751,57 @@ function App() {
       await refreshData(session, activeUserId);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '删除分类失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveCategoryTag = async () => {
+    const categoryId = selectedTagCategory || categoryTagDraft.categoryId;
+    if (!session || !categoryId || !categoryTagDraft.name.trim()) {
+      return;
+    }
+
+    setLoadingText('正在保存子标签...');
+    setLoading(true);
+    setMessage('');
+    try {
+      const payload = { ...categoryTagDraft, categoryId };
+      if (categoryTagDraft.id) {
+        await categoryTagService.update(session, categoryTagDraft.id, payload);
+      } else {
+        await categoryTagService.create(session, payload);
+      }
+      await refreshData(session, activeUserId);
+      setCategoryTagDraft({ id: '', categoryId, name: '', iconKey: 'tag', color: colorOptions[0] });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存子标签失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeCategoryTag = async (tag: CategoryTag) => {
+    if (!session || tag.isDefault) {
+      setMessage('默认子标签不能删除。');
+      return;
+    }
+    if (records.some((record) => record.categoryTagId === tag.id)) {
+      setMessage('这个子标签已经被账目使用，请先修改相关记录。');
+      return;
+    }
+
+    setLoadingText('正在删除子标签...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await categoryTagService.remove(session, tag.id);
+      await refreshData(session, activeUserId);
+      if (categoryTagDraft.id === tag.id) {
+        setCategoryTagDraft({ id: '', categoryId: tag.categoryId, name: '', iconKey: 'tag', color: colorOptions[0] });
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '删除子标签失败。');
     } finally {
       setLoading(false);
     }
@@ -859,38 +945,6 @@ function App() {
     setActiveTab('data');
   };
 
-  const importLegacyRecords = async () => {
-    if (!session) {
-      return;
-    }
-
-    const browserRecords = JSON.parse(localStorage.getItem('island-ledger-records') || '[]') as LedgerRecord[];
-    const electronRecords = window.ledgerApi ? await window.ledgerApi.load() : [];
-    const legacyRecords = uniqueLegacyRecords([...browserRecords, ...electronRecords]);
-    const existingKeys = new Set(records.map(legacyKey));
-    const recordsToImport = legacyRecords.filter((record) => !existingKeys.has(legacyKey(record)));
-    if (recordsToImport.length === 0) {
-      setLegacyImport({ available: false, count: 0, imported: true });
-      localStorage.setItem(IMPORT_MARKER, 'true');
-      setMessage('本机旧数据已经在云端了，不需要重复导入。');
-      return;
-    }
-
-    setLoadingText('正在导入本机旧数据...');
-    setLoading(true);
-    setMessage('');
-    try {
-      await ledgerService.importLegacy(session, recordsToImport, categories);
-      localStorage.setItem(IMPORT_MARKER, 'true');
-      setLegacyImport({ available: false, count: recordsToImport.length, imported: true });
-      await refreshData(session, activeUserId);
-      setMessage(`已导入 ${recordsToImport.length} 条本机旧记录，重复记录已自动跳过。`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '导入旧数据失败。');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const loadingOverlay = (
     <div className={`loading-mask ${loading ? 'is-active' : 'is-idle'}`} aria-live="polite">
@@ -999,11 +1053,6 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               <span className="avatar-chip">{isAdmin ? <Shield size={18} /> : <Users size={18} />} {isAdmin ? '管理员' : '普通用户'}</span>
               {isAdmin && (
                 <Select options={userOptions} value={selectedUserId} onChange={(value) => setSelectedUserId(value)} />
-              )}
-              {legacyImport.available && (
-                <Button icon={<RefreshCw size={18} />} loading={loading} onClick={importLegacyRecords}>
-                  导入本机旧数据（{legacyImport.count}）
-                </Button>
               )}
               <Button icon={<Settings size={18} />} onClick={() => setCategoryDialogOpen(true)}>分类管理</Button>
               <Button icon={<RefreshCw size={18} />} loading={loading} onClick={() => refreshData()}>同步</Button>
@@ -1210,9 +1259,22 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                       </div>
                       <div className="ledger-filters">
                         <Select options={filterKindOptions} value={filters.kind} onChange={(kind) => setFilters((current) => ({ ...current, kind: kind as LedgerFilters['kind'] }))} />
-                        <Select options={filterCategoryOptions} value={filters.categoryId} onChange={(categoryId) => setFilters((current) => ({ ...current, categoryId }))} />
+                        <Select
+                          options={filterCategoryOptions}
+                          value={filters.categoryId}
+                          onChange={(categoryId) => setFilters((current) => ({
+                            ...current,
+                            categoryId,
+                            categoryTagId: categoryId === 'all' || categoryTags.some((tag) => tag.id === current.categoryTagId && tag.categoryId === categoryId) ? current.categoryTagId : 'all',
+                          }))}
+                        />
+                        <Select
+                          options={filterCategoryTagOptions}
+                          value={filters.categoryTagId}
+                          onChange={(categoryTagId) => setFilters((current) => ({ ...current, categoryTagId }))}
+                        />
                         <Input
-                          size="large"
+                          size="small"
                           value={filters.keyword}
                           placeholder="搜索备注/分类"
                           prefix={<Search size={16} />}
@@ -1221,14 +1283,14 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                           onClear={() => setFilters((current) => ({ ...current, keyword: '' }))}
                         />
                         <Input
-                          size="large"
+                          size="small"
                           type="number"
                           value={filters.minAmount}
                           placeholder="最小金额"
                           onChange={(event) => setFilters((current) => ({ ...current, minAmount: event.target.value }))}
                         />
                         <Input
-                          size="large"
+                          size="small"
                           type="number"
                           value={filters.maxAmount}
                           placeholder="最大金额"
@@ -1405,7 +1467,24 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                   value={draft.categoryId ?? ''}
                   onChange={(categoryId) => {
                     const category = categories.find((item) => item.id === categoryId);
-                    setDraft((current) => ({ ...current, categoryId, category: category?.name ?? current.category }));
+                    setDraft((current) => ({
+                      ...current,
+                      categoryId,
+                      category: category?.name ?? current.category,
+                      categoryTagId: undefined,
+                      categoryTag: undefined,
+                    }));
+                  }}
+                />
+              </div>
+              <div className="form-row">
+                <label>{'\u5b50\u6807\u7b7e'}</label>
+                <Select
+                  options={categoryTagOptions}
+                  value={draft.categoryTagId ?? ''}
+                  onChange={(categoryTagId) => {
+                    const categoryTag = categoryTags.find((item) => item.id === categoryTagId && item.categoryId === draft.categoryId);
+                    setDraft((current) => ({ ...current, categoryTagId: categoryTag?.id, categoryTag: categoryTag?.name }));
                   }}
                 />
               </div>
@@ -1454,7 +1533,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                   <Card key={record.id} color={record.kind === 'income' ? 'app-teal' : 'default'}>
                     <div className="record-item">
                       <div>
-                        <span className="record-kind">{record.kind === 'income' ? '收入' : '支出'} · {record.category}</span>
+                        <span className="record-kind">{record.kind === 'income' ? '\u6536\u5165' : '\u652f\u51fa'} {'\u00b7'} {record.category}{record.categoryTag ? ` \u00b7 ${record.categoryTag}` : ''}</span>
                         <strong className={record.kind}>{record.kind === 'income' ? '+' : '-'}{formatCurrency(record.amount)}</strong>
                         <p>{record.note || '没有备注'}</p>
                       </div>
@@ -1497,66 +1576,161 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
         <Modal
           open={categoryDialogOpen}
           title="分类标签管理"
-          width={980}
+          width={1080}
           className="app-modal category-modal"
           onClose={() => setCategoryDialogOpen(false)}
           footer={<Button type="primary" onClick={() => setCategoryDialogOpen(false)}>关闭</Button>}
           typewriter={false}
           typeSpeed={24}
         >
-          <div className="category-manager">
-            <div className="category-form">
-              <Input
-                size="large"
-                value={categoryDraft.name}
-                placeholder="分类名称，例如：甜品"
-                onChange={(event) => setCategoryDraft((current) => ({ ...current, name: event.target.value }))}
-              />
-              <Select
-                options={iconOptions}
-                value={categoryDraft.iconKey}
-                onChange={(iconKey) => setCategoryDraft((current) => ({ ...current, iconKey }))}
-              />
-              <div className="swatch-row">
-                {colorOptions.map((color) => (
-                  <button
-                    className={`color-swatch ${categoryDraft.color === color ? 'selected' : ''}`}
-                    key={color}
-                    type="button"
-                    style={{ backgroundColor: color }}
-                    onClick={() => setCategoryDraft((current) => ({ ...current, color }))}
-                    aria-label={color}
-                  />
+          <div className="category-manager two-level-category-manager">
+            <section className="category-panel">
+              <div className="category-panel-title">
+                <h3>{'\u4e00\u7ea7\u5206\u7c7b'}</h3>
+                <span>{'\u4f1a\u663e\u793a\u5728\u8bb0\u4e00\u7b14\u7684\u5206\u7c7b\u91cc'}</span>
+              </div>
+              <div className="category-editor-form">
+                <Input
+                  size="large"
+                  value={categoryDraft.name}
+                  placeholder={'\u5206\u7c7b\u540d\u79f0\uff0c\u4f8b\u5982\uff1a\u8d2d\u7269'}
+                  onChange={(event) => setCategoryDraft((current) => ({ ...current, name: event.target.value }))}
+                />
+                <Select
+                  options={iconOptions}
+                  value={categoryDraft.iconKey}
+                  onChange={(iconKey) => setCategoryDraft((current) => ({ ...current, iconKey }))}
+                />
+                <div className="swatch-row">
+                  {colorOptions.map((color) => (
+                    <button
+                      className={`color-swatch ${categoryDraft.color === color ? 'selected' : ''}`}
+                      key={color}
+                      type="button"
+                      style={{ backgroundColor: color }}
+                      onClick={() => setCategoryDraft((current) => ({ ...current, color }))}
+                      aria-label={color}
+                    />
+                  ))}
+                </div>
+                <Button type="primary" icon={<Plus size={18} />} loading={loading} onClick={saveCategory}>
+                  {categoryDraft.id ? '\u4fdd\u5b58\u5206\u7c7b' : '\u65b0\u589e\u5206\u7c7b'}
+                </Button>
+              </div>
+              <div className="category-list category-level-list">
+                {categories.map((category) => (
+                  <Card key={category.id} color={category.isDefault ? 'default' : 'app-teal'}>
+                    <div
+                      className={`category-item ${selectedTagCategory === category.id ? 'selected' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setSelectedCategoryForTags(category.id);
+                        setCategoryTagDraft({ id: '', categoryId: category.id, name: '', iconKey: 'tag', color: colorOptions[0] });
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setSelectedCategoryForTags(category.id);
+                          setCategoryTagDraft({ id: '', categoryId: category.id, name: '', iconKey: 'tag', color: colorOptions[0] });
+                        }
+                      }}
+                    >
+                      <span className="category-badge" style={{ backgroundColor: category.color }}>
+                        {categoryIcon(category)}
+                      </span>
+                      <div className="category-item-main">
+                        <strong>{category.name}</strong>
+                        <small>{category.isDefault ? '\u9ed8\u8ba4\u5206\u7c7b' : '\u81ea\u5b9a\u4e49'}</small>
+                      </div>
+                      {!category.isDefault && (
+                        <div className="record-actions">
+                          <Button icon={<Edit3 size={16} />} onClick={(event) => {
+                            event.stopPropagation();
+                            setCategoryDraft({
+                              id: category.id,
+                              name: category.name,
+                              iconKey: category.iconKey,
+                              color: category.color,
+                            });
+                          }} />
+                          <Button type="primary" danger icon={<Trash2 size={16} />} onClick={(event) => {
+                            event.stopPropagation();
+                            removeCategory(category);
+                          }} />
+                        </div>
+                      )}
+                    </div>
+                  </Card>
                 ))}
               </div>
-              <Button type="primary" icon={<Plus size={18} />} loading={loading} onClick={saveCategory}>
-                {categoryDraft.id ? '保存分类' : '新增分类'}
-              </Button>
-            </div>
-            <div className="category-list">
-              {categories.map((category) => (
-                <Card key={category.id} color={category.isDefault ? 'default' : 'app-teal'}>
-                  <div className="category-item">
-                    <span className="category-badge" style={{ backgroundColor: category.color }}>
-                      {categoryIcon(category)}
-                    </span>
-                    <strong>{category.name}</strong>
-                    <small>{category.isDefault ? '默认分类' : '自定义'}</small>
-                    {!category.isDefault && (
-                      <div className="record-actions">
-                        <Button icon={<Edit3 size={16} />} onClick={() => setCategoryDraft({
-                          id: category.id,
-                          name: category.name,
-                          iconKey: category.iconKey,
-                          color: category.color,
-                        })} />
-                        <Button type="primary" danger icon={<Trash2 size={16} />} onClick={() => removeCategory(category)} />
+            </section>
+
+            <section className="category-panel">
+              <div className="category-panel-title">
+                <h3>{'\u5b50\u6807\u7b7e'}</h3>
+                <span>{categories.find((category) => category.id === selectedTagCategory)?.name ?? '\u8bf7\u9009\u62e9\u4e00\u7ea7\u5206\u7c7b'}</span>
+              </div>
+              <div className="category-editor-form">
+                <Input
+                  size="large"
+                  value={categoryTagDraft.name}
+                  placeholder={'\u5b50\u6807\u7b7e\u540d\u79f0\uff0c\u4f8b\u5982\uff1a\u6dd8\u5b9d'}
+                  onChange={(event) => setCategoryTagDraft((current) => ({ ...current, name: event.target.value, categoryId: selectedTagCategory }))}
+                />
+                <Select
+                  options={iconOptions}
+                  value={categoryTagDraft.iconKey}
+                  onChange={(iconKey) => setCategoryTagDraft((current) => ({ ...current, iconKey, categoryId: selectedTagCategory }))}
+                />
+                <div className="swatch-row">
+                  {colorOptions.map((color) => (
+                    <button
+                      className={`color-swatch ${categoryTagDraft.color === color ? 'selected' : ''}`}
+                      key={color}
+                      type="button"
+                      style={{ backgroundColor: color }}
+                      onClick={() => setCategoryTagDraft((current) => ({ ...current, color, categoryId: selectedTagCategory }))}
+                      aria-label={color}
+                    />
+                  ))}
+                </div>
+                <Button type="primary" icon={<Plus size={18} />} loading={loading} onClick={saveCategoryTag}>
+                  {categoryTagDraft.id ? '\u4fdd\u5b58\u5b50\u6807\u7b7e' : '\u65b0\u589e\u5b50\u6807\u7b7e'}
+                </Button>
+              </div>
+              <div className="category-list category-tag-list">
+                {selectedCategoryTags.length > 0 ? (
+                  selectedCategoryTags.map((tag) => (
+                    <Card key={tag.id} color={tag.isDefault ? 'default' : 'app-teal'}>
+                      <div className="category-item">
+                        <span className="category-badge" style={{ backgroundColor: tag.color }}>
+                          {categoryIcon(tag)}
+                        </span>
+                        <div className="category-item-main">
+                          <strong>{tag.name}</strong>
+                          <small>{tag.isDefault ? '\u9ed8\u8ba4\u5b50\u6807\u7b7e' : '\u81ea\u5b9a\u4e49'}</small>
+                        </div>
+                        {!tag.isDefault && (
+                          <div className="record-actions">
+                            <Button icon={<Edit3 size={16} />} onClick={() => setCategoryTagDraft({
+                              id: tag.id,
+                              categoryId: tag.categoryId,
+                              name: tag.name,
+                              iconKey: tag.iconKey,
+                              color: tag.color,
+                            })} />
+                            <Button type="primary" danger icon={<Trash2 size={16} />} onClick={() => removeCategoryTag(tag)} />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                </Card>
-              ))}
-            </div>
+                    </Card>
+                  ))
+                ) : (
+                  <div className="empty-chart">{'\u8fd9\u4e2a\u5206\u7c7b\u8fd8\u6ca1\u6709\u5b50\u6807\u7b7e\uff0c\u4e5f\u53ef\u4ee5\u76f4\u63a5\u8bb0\u8d26\u3002'}</div>
+                )}
+              </div>
+            </section>
           </div>
         </Modal>
       </main>

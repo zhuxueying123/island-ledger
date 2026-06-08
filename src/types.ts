@@ -10,6 +10,8 @@ export type LedgerRecord = {
   kind: RecordKind;
   categoryId?: string;
   category: string;
+  categoryTagId?: string;
+  categoryTag?: string;
   amount: number;
   note: string;
 };
@@ -19,6 +21,17 @@ export type DraftRecord = Omit<LedgerRecord, 'id'>;
 export type Category = {
   id: string;
   userId: string | null;
+  name: string;
+  iconKey: string;
+  color: string;
+  isDefault: boolean;
+  createdAt?: string;
+};
+
+export type CategoryTag = {
+  id: string;
+  userId: string | null;
+  categoryId: string;
   name: string;
   iconKey: string;
   color: string;
@@ -87,10 +100,4 @@ export type AuthSession = {
   refreshToken?: string;
   expiresAt?: number;
   user: AuthUser;
-};
-
-export type LegacyImportState = {
-  available: boolean;
-  count: number;
-  imported: boolean;
 };
