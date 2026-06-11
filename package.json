@@ -1,6 +1,6 @@
 {
   "name": "island-ledger",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "description": "Animal-island inspired personal income and expense tracker.",
   "author": "Island Ledger",
@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.2.0",
-    "animal-island-ui": "^0.9.4",
+    "animal-island-ui": "^0.9.5",
     "concurrently": "^9.2.1",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
