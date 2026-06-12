@@ -63,3 +63,9 @@ npm run start
 npm run build:ios
 npm run submit:ios
 ```
+
+## Calendar Journal Migration
+
+For an existing Supabase project, run `supabase-calendar-migration.sql` once in the Supabase SQL Editor before using the diary, anniversary, todo, and image features.
+
+For a fresh Supabase project, run the full `supabase-schema.sql`. Diary photos use the `diary-images` Supabase Storage bucket created by the migration.

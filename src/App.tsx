@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Card, Cursor, Divider, Footer, Input, Loading, Modal, Select, Table, Tabs, Time } from 'animal-island-ui';
+import { Button, Card, Cursor, Divider, Footer, Input, Loading, Modal, Select, Table, Tabs, Time, Title, Icon } from 'animal-island-ui';
 import type { TableColumn } from 'animal-island-ui';
 import {
   AlertCircle,
@@ -48,25 +48,37 @@ import {
 } from 'recharts';
 import { AnalysisDashboard } from './components/AnalysisDashboard';
 import { BudgetModal } from './components/BudgetModal';
+import { DayJournalModal } from './components/DayJournalModal';
 import { IslandPagination } from './components/IslandPagination';
 import { SavingsGoalModal } from './components/SavingsGoalModal';
+import { getChinaHoliday } from './data/chinaHolidays';
 import {
+  anniversaryService,
   authService,
   budgetService,
   categoryService,
   categoryTagService,
+  diaryImageService,
+  diaryService,
   isSupabaseConfigured,
   ledgerService,
   profileService,
   savingsGoalService,
   savingsService,
+  todoService,
 } from './lib/supabaseClient';
 import type {
+  Anniversary,
   AuthSession,
   Budget,
   Category,
   CategoryTag,
+  DiaryEntry,
+  DiaryImage,
+  DraftAnniversary,
+  DraftDiaryEntry,
   DraftRecord,
+  DraftTodoItem,
   DraftSavingsAccount,
   LedgerRecord,
   Profile,
@@ -74,6 +86,7 @@ import type {
   SavingsAccount,
   SavingsGoal,
   SavingType,
+  TodoItem,
 } from './types';
 
 type RangePreset = 'salary' | 'previous-salary' | 'month' | 'last30' | 'custom';
@@ -303,6 +316,10 @@ function App() {
   const [savingsAccounts, setSavingsAccounts] = useState<SavingsAccount[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
+  const [anniversaries, setAnniversaries] = useState<Anniversary[]>([]);
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [diaryEntries, setDiaryEntries] = useState<DiaryEntry[]>([]);
+  const [diaryImages, setDiaryImages] = useState<DiaryImage[]>([]);
   const [activeTab, setActiveTab] = useState('calendar');
   const [monthKey, setMonthKey] = useState(toMonthKey(new Date()));
   const [selectedDate, setSelectedDate] = useState(todayKey);
@@ -386,6 +403,34 @@ function App() {
         setSavingsGoals(nextSavingsGoals);
       } catch {
         setSavingsGoals([]);
+      }
+
+      try {
+        const nextAnniversaries = await anniversaryService.list(authSession, targetUserId);
+        setAnniversaries(nextAnniversaries);
+      } catch {
+        setAnniversaries([]);
+      }
+
+      try {
+        const nextTodos = await todoService.list(authSession, targetUserId);
+        setTodos(nextTodos);
+      } catch {
+        setTodos([]);
+      }
+
+      try {
+        const nextDiaryEntries = await diaryService.list(authSession, targetUserId);
+        setDiaryEntries(nextDiaryEntries);
+      } catch {
+        setDiaryEntries([]);
+      }
+
+      try {
+        const nextDiaryImages = await diaryImageService.list(authSession, targetUserId);
+        setDiaryImages(nextDiaryImages);
+      } catch {
+        setDiaryImages([]);
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '加载云端数据失败。');
@@ -577,6 +622,23 @@ function App() {
   const selectedRecords = records
     .filter((record) => record.date === selectedDate && (!selectedRecordId || record.id === selectedRecordId))
     .sort((a, b) => b.id.localeCompare(a.id));
+  const selectedDateRecords = records
+    .filter((record) => record.date === selectedDate)
+    .sort((a, b) => b.id.localeCompare(a.id));
+  const selectedDiaryEntry = diaryEntries.find((entry) => entry.date === selectedDate);
+  const selectedDiaryImages = diaryImages.filter((image) => image.date === selectedDate);
+
+  const calendarBadges = useMemo(() => {
+    return days.reduce<Record<string, { anniversaries: Anniversary[]; todos: TodoItem[]; hasDiary: boolean }>>((acc, day) => {
+      const dayMonth = day.date.slice(5);
+      acc[day.date] = {
+        anniversaries: anniversaries.filter((item) => item.repeatRule === 'yearly' ? item.date.slice(5) === dayMonth : item.date === day.date),
+        todos: todos.filter((item) => item.date === day.date && !item.done),
+        hasDiary: diaryEntries.some((entry) => entry.date === day.date && (entry.content || entry.summary)),
+      };
+      return acc;
+    }, {});
+  }, [anniversaries, diaryEntries, days, todos]);
 
   const savingsTotals = useMemo(() => {
     const fixed = savingsAccounts.filter((account) => account.type === 'fixed').reduce((sum, account) => sum + account.amount, 0);
@@ -622,6 +684,10 @@ function App() {
     setSavingsAccounts([]);
     setBudgets([]);
     setSavingsGoals([]);
+    setAnniversaries([]);
+    setTodos([]);
+    setDiaryEntries([]);
+    setDiaryImages([]);
   };
 
   const changeMonth = (delta: number) => {
@@ -940,8 +1006,183 @@ function App() {
     }
   };
 
+  const saveDiaryEntry = async (entry: DraftDiaryEntry, id?: string) => {
+    if (!session) {
+      return undefined;
+    }
+
+    setLoadingText('正在保存小岛日记...');
+    setLoading(true);
+    setMessage('');
+    try {
+      const saved = await diaryService.save(session, entry, id);
+      await refreshData(session, activeUserId);
+      return saved;
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存日记失败，请确认已运行 supabase-calendar-migration.sql。');
+      return undefined;
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const uploadDiaryImage = async (file: File, diaryEntryId?: string) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在上传日记图片...');
+    setLoading(true);
+    setMessage('');
+    try {
+      let entryId = diaryEntryId ?? selectedDiaryEntry?.id;
+      if (!entryId) {
+        const saved = await diaryService.save(session, {
+          date: selectedDate,
+          mood: 'happy',
+          weather: 'sunny',
+          summary: '',
+          content: '',
+        });
+        entryId = saved.id;
+      }
+      await diaryImageService.upload(session, selectedDate, file, entryId);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '上传图片失败，请确认 Supabase Storage 已创建 diary-images bucket。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeDiaryImage = async (image: DiaryImage) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在删除日记图片...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await diaryImageService.remove(session, image);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '删除日记图片失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveAnniversary = async (item: DraftAnniversary, id?: string) => {
+    if (!session || !item.title.trim()) {
+      return;
+    }
+
+    setLoadingText('正在保存纪念日...');
+    setLoading(true);
+    setMessage('');
+    try {
+      if (id) {
+        await anniversaryService.update(session, id, item);
+      } else {
+        await anniversaryService.create(session, item);
+      }
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存纪念日失败，请确认已运行 supabase-calendar-migration.sql。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeAnniversary = async (id: string) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在删除纪念日...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await anniversaryService.remove(session, id);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '删除纪念日失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveTodo = async (item: DraftTodoItem, id?: string) => {
+    if (!session || !item.title.trim()) {
+      return;
+    }
+
+    setLoadingText('正在保存待办...');
+    setLoading(true);
+    setMessage('');
+    try {
+      if (id) {
+        await todoService.update(session, id, item);
+      } else {
+        await todoService.create(session, item);
+      }
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存待办失败，请确认已运行 supabase-calendar-migration.sql。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleTodo = async (id: string, done: boolean) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在更新待办...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await todoService.toggleDone(session, id, done);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '更新待办失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeTodo = async (id: string) => {
+    if (!session) {
+      return;
+    }
+
+    setLoadingText('正在删除待办...');
+    setLoading(true);
+    setMessage('');
+    try {
+      await todoService.remove(session, id);
+      await refreshData(session, activeUserId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '删除待办失败。');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const openCategoryRecords = (categoryId: string) => {
     setFilters((current) => ({ ...current, kind: 'expense', categoryId }));
+    setActiveTab('data');
+  };
+
+  const openSelectedMonthLedger = () => {
+    const date = new Date(selectedDate);
+    const start = toDateKey(new Date(date.getFullYear(), date.getMonth(), 1));
+    const end = toDateKey(new Date(date.getFullYear(), date.getMonth() + 1, 0));
+    setRangePreset('custom');
+    setDateRange({ start, end });
+    setDialogOpen(false);
     setActiveTab('data');
   };
 
@@ -1041,7 +1282,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
         <section className="topbar">
           <div>
             <p className="eyebrow">Island Ledger</p>
-            <h1>岛民日常收支记录</h1>
+            <Title size='large' color='warm-peach-pink'>岛民日常收支记录</Title>
           </div>
           <Time />
         </section>
@@ -1095,7 +1336,8 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               key: 'calendar',
               label: (
                 <span className="tab-label">
-                  <LayoutGrid size={18} /> 日历一览
+                  {/* <LayoutGrid size={18} /> 日历一览 */}
+                  📅 日历一览
                 </span>
               ),
               children: (
@@ -1119,14 +1361,24 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
                   <div className="calendar-grid">
                     {days.map((day) => {
                       const total = byDay[day.date];
+                      const holiday = getChinaHoliday(day.date);
+                      const badges = calendarBadges[day.date];
                       return (
                         <button
-                          className={`day-cell ${day.inMonth ? '' : 'muted'} ${day.date === todayKey ? 'today' : ''}`}
+                          className={`day-cell ${day.inMonth ? '' : 'muted'} ${day.date === todayKey ? 'today' : ''} ${holiday ? `holiday-${holiday.kind}` : ''}`}
                           key={day.date}
                           type="button"
                           onClick={() => openDate(day.date)}
                         >
                           <span className="day-number">{day.day}</span>
+                          <span className="calendar-badges">
+                            {holiday && <span className={`calendar-chip holiday-chip ${holiday.kind}`}>{holiday.label === '调休' ? '调休' : holiday.name}</span>}
+                            {badges?.anniversaries.slice(0, 1).map((item) => (
+                              <span className="calendar-chip anniversary-chip" key={item.id}>{item.iconKey} {item.title}</span>
+                            ))}
+                            {badges?.todos.length ? <span className="calendar-chip todo-chip">⭐ 待办</span> : null}
+                            {badges?.hasDiary ? <span className="calendar-dot diary-dot" aria-label="日记已写" /> : null}
+                          </span>
                           {total ? (
                             <span className="day-summary">
                               {total.expense > 0 && <em className="expense">-{formatCurrency(total.expense)}</em>}
@@ -1147,7 +1399,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               key: 'analysis',
               label: (
                 <span className="tab-label">
-                  <ListChecks size={18} /> 分析
+                  📈 分析
                 </span>
               ),
               children: (
@@ -1172,7 +1424,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               key: 'data',
               label: (
                 <span className="tab-label">
-                  <ListChecks size={18} /> 数据视图
+                  📊 数据视图
                 </span>
               ),
               children: (
@@ -1333,7 +1585,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
               key: 'savings',
               label: (
                 <span className="tab-label">
-                  <PiggyBank size={18} /> 理财分析
+                  <Icon item={22} size={18} bounce />理财分析
                 </span>
               ),
               children: (
@@ -1440,8 +1692,46 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key`}</pre>
 
         <Footer type="tree" />
 
-        <Modal
+        <DayJournalModal
           open={dialogOpen}
+          date={selectedDate}
+          holiday={getChinaHoliday(selectedDate)}
+          records={selectedDateRecords}
+          anniversaries={anniversaries}
+          todos={todos}
+          diaryEntry={selectedDiaryEntry}
+          diaryImages={selectedDiaryImages}
+          draft={draft}
+          editingId={editingId}
+          categories={categories}
+          categoryTags={categoryTags}
+          categoryOptions={categoryOptions}
+          categoryTagOptions={categoryTagOptions}
+          kindOptions={kindOptions}
+          loading={loading}
+          onClose={() => setDialogOpen(false)}
+          onSetDraft={setDraft}
+          onSaveRecord={saveDraft}
+          onEditRecord={editRecord}
+          onRemoveRecord={removeRecord}
+          onResetRecord={() => {
+            setDraft(createDraft(selectedDate, categories));
+            setEditingId(null);
+          }}
+          onSaveDiary={saveDiaryEntry}
+          onUploadDiaryImage={uploadDiaryImage}
+          onRemoveDiaryImage={removeDiaryImage}
+          onSaveAnniversary={saveAnniversary}
+          onRemoveAnniversary={removeAnniversary}
+          onSaveTodo={saveTodo}
+          onToggleTodo={toggleTodo}
+          onRemoveTodo={removeTodo}
+          onOpenMonthLedger={openSelectedMonthLedger}
+          initialTab={selectedRecordId ? 'ledger' : undefined}
+        />
+
+        <Modal
+          open={false}
           title={`${selectedDate} 的小账本`}
           width={780}
           className="app-modal record-modal"

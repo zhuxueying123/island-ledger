@@ -1,0 +1,17 @@
+{
+  "name": "Island Ledger",
+  "short_name": "Island Ledger",
+  "description": "动森风格日常收支、日记、纪念日和待办记录",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#dff4e7",
+  "theme_color": "#82d5bb",
+  "icons": [
+    {
+      "src": "/pwa-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

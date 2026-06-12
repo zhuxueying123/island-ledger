@@ -1,19 +1,24 @@
 import type {
+  Anniversary,
   AuthSession,
   Budget,
   Category,
   CategoryTag,
+  DiaryEntry,
+  DiaryImage,
   LedgerRecord,
   Profile,
   RecordKind,
   SavingsAccount,
   SavingsGoal,
   SavingType,
+  TodoItem,
 } from '../types';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
 const SESSION_KEY = 'island-ledger-session';
+const DIARY_BUCKET = 'diary-images';
 
 export const isSupabaseConfigured = Boolean(
   SUPABASE_URL &&
@@ -64,6 +69,32 @@ async function request<T>(path: string, init: RequestInit = {}, session?: AuthSe
   const headers = new Headers(init.headers);
   headers.set('apikey', SUPABASE_ANON_KEY!);
   headers.set('Content-Type', 'application/json');
+  headers.set('Authorization', `Bearer ${authSession?.accessToken ?? SUPABASE_ANON_KEY}`);
+
+  const response = await fetch(`${SUPABASE_URL}${path}`, { ...init, headers });
+  if (!response.ok) {
+    let message = response.statusText;
+    try {
+      const body = await response.json();
+      message = body.msg || body.message || body.error_description || body.error || message;
+    } catch {
+      // Keep status text when there is no JSON response.
+    }
+    throw new SupabaseError(message);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+async function storageRequest<T>(path: string, init: RequestInit = {}, session?: AuthSession | null): Promise<T> {
+  assertConfigured();
+  const authSession = session ?? getStoredSession();
+  const headers = new Headers(init.headers);
+  headers.set('apikey', SUPABASE_ANON_KEY!);
   headers.set('Authorization', `Bearer ${authSession?.accessToken ?? SUPABASE_ANON_KEY}`);
 
   const response = await fetch(`${SUPABASE_URL}${path}`, { ...init, headers });
@@ -182,6 +213,71 @@ function mapSavingsGoal(row: Record<string, unknown>): SavingsGoal {
   };
 }
 
+function mapAnniversary(row: Record<string, unknown>): Anniversary {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    date: String(row.date),
+    title: String(row.title ?? ''),
+    type: ['together', 'wedding', 'birthday', 'travel', 'proposal'].includes(String(row.type)) ? String(row.type) as Anniversary['type'] : 'other',
+    repeatRule: row.repeat_rule === 'yearly' ? 'yearly' : 'none',
+    reminderOffset: String(row.reminder_offset ?? 'none'),
+    reminderTime: String(row.reminder_time ?? '09:00'),
+    iconKey: String(row.icon_key ?? 'heart'),
+    color: String(row.color ?? '#f8a6b2'),
+    note: String(row.note ?? ''),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+function mapTodo(row: Record<string, unknown>): TodoItem {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    date: String(row.date),
+    title: String(row.title ?? ''),
+    category: ['work', 'study', 'life', 'health'].includes(String(row.category)) ? String(row.category) as TodoItem['category'] : 'other',
+    time: row.time ? String(row.time).slice(0, 5) : undefined,
+    allDay: Boolean(row.all_day),
+    priority: ['high', 'low'].includes(String(row.priority)) ? String(row.priority) as TodoItem['priority'] : 'medium',
+    done: Boolean(row.done),
+    reminderOffset: String(row.reminder_offset ?? 'none'),
+    reminderTime: String(row.reminder_time ?? '09:00'),
+    note: String(row.note ?? ''),
+    iconKey: String(row.icon_key ?? 'star'),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+function mapDiaryEntry(row: Record<string, unknown>): DiaryEntry {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    date: String(row.date),
+    mood: String(row.mood ?? 'happy'),
+    weather: String(row.weather ?? 'sunny'),
+    summary: String(row.summary ?? ''),
+    content: String(row.content ?? ''),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+function mapDiaryImage(row: Record<string, unknown>): DiaryImage {
+  const path = String(row.path);
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : undefined,
+    diaryEntryId: row.diary_entry_id ? String(row.diary_entry_id) : undefined,
+    date: String(row.date),
+    path,
+    url: `${SUPABASE_URL}/storage/v1/object/public/${DIARY_BUCKET}/${path}`,
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+  };
+}
+
 function toRecordPayload(record: Omit<LedgerRecord, 'id' | 'category'>, userId: string) {
   return {
     user_id: userId,
@@ -225,6 +321,49 @@ function toSavingsGoalPayload(goal: Omit<SavingsGoal, 'id'>, userId: string) {
     color: goal.color,
     note: goal.note ?? '',
     due_date: goal.dueDate || null,
+  };
+}
+
+function toAnniversaryPayload(item: Omit<Anniversary, 'id'>, userId: string) {
+  return {
+    user_id: item.userId ?? userId,
+    date: item.date,
+    title: item.title,
+    type: item.type,
+    repeat_rule: item.repeatRule,
+    reminder_offset: item.reminderOffset,
+    reminder_time: item.reminderTime,
+    icon_key: item.iconKey,
+    color: item.color,
+    note: item.note ?? '',
+  };
+}
+
+function toTodoPayload(item: Omit<TodoItem, 'id'>, userId: string) {
+  return {
+    user_id: item.userId ?? userId,
+    date: item.date,
+    title: item.title,
+    category: item.category,
+    time: item.allDay || !item.time ? null : item.time,
+    all_day: item.allDay,
+    priority: item.priority,
+    done: item.done,
+    reminder_offset: item.reminderOffset,
+    reminder_time: item.reminderTime,
+    note: item.note ?? '',
+    icon_key: item.iconKey,
+  };
+}
+
+function toDiaryPayload(entry: Omit<DiaryEntry, 'id'>, userId: string) {
+  return {
+    user_id: entry.userId ?? userId,
+    date: entry.date,
+    mood: entry.mood,
+    weather: entry.weather,
+    summary: entry.summary ?? '',
+    content: entry.content ?? '',
   };
 }
 
@@ -608,6 +747,197 @@ export const savingsGoalService = {
 
   async remove(session: AuthSession, id: string) {
     await request(`/rest/v1/savings_goals?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
+export const anniversaryService = {
+  async list(session: AuthSession, userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/anniversaries?select=*&order=date.asc,created_at.desc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map(mapAnniversary);
+  },
+
+  async create(session: AuthSession, item: Omit<Anniversary, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/anniversaries',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toAnniversaryPayload(item, session.user.id)),
+      },
+      session,
+    );
+    return mapAnniversary(rows[0]);
+  },
+
+  async update(session: AuthSession, id: string, item: Omit<Anniversary, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/anniversaries?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toAnniversaryPayload(item, item.userId ?? session.user.id)),
+      },
+      session,
+    );
+    return mapAnniversary(rows[0]);
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/anniversaries?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
+export const todoService = {
+  async list(session: AuthSession, userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/todos?select=*&order=done.asc,date.asc,priority.asc,created_at.desc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map(mapTodo);
+  },
+
+  async create(session: AuthSession, item: Omit<TodoItem, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/todos',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toTodoPayload(item, session.user.id)),
+      },
+      session,
+    );
+    return mapTodo(rows[0]);
+  },
+
+  async update(session: AuthSession, id: string, item: Omit<TodoItem, 'id'>) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/todos?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toTodoPayload(item, item.userId ?? session.user.id)),
+      },
+      session,
+    );
+    return mapTodo(rows[0]);
+  },
+
+  async toggleDone(session: AuthSession, id: string, done: boolean) {
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/todos?id=eq.${id}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ done }),
+      },
+      session,
+    );
+    return mapTodo(rows[0]);
+  },
+
+  async remove(session: AuthSession, id: string) {
+    await request(`/rest/v1/todos?id=eq.${id}`, { method: 'DELETE' }, session);
+  },
+};
+
+export const diaryService = {
+  async list(session: AuthSession, userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/diary_entries?select=*&order=date.desc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map(mapDiaryEntry);
+  },
+
+  async save(session: AuthSession, entry: Omit<DiaryEntry, 'id'>, id?: string) {
+    if (id) {
+      const rows = await request<Record<string, unknown>[]>(
+        `/rest/v1/diary_entries?id=eq.${id}`,
+        {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(toDiaryPayload(entry, entry.userId ?? session.user.id)),
+        },
+        session,
+      );
+      return mapDiaryEntry(rows[0]);
+    }
+
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/diary_entries',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(toDiaryPayload(entry, session.user.id)),
+      },
+      session,
+    );
+    return mapDiaryEntry(rows[0]);
+  },
+};
+
+export const diaryImageService = {
+  async list(session: AuthSession, userId?: string | null) {
+    const userFilter = userId ? `&user_id=eq.${userId}` : '';
+    const rows = await request<Record<string, unknown>[]>(
+      `/rest/v1/diary_images?select=*&order=created_at.desc${userFilter}`,
+      undefined,
+      session,
+    );
+    return rows.map(mapDiaryImage);
+  },
+
+  async upload(session: AuthSession, date: string, file: File, diaryEntryId?: string) {
+    const extension = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+    const safeName = `${Date.now()}-${Math.random().toString(36).slice(2)}.${extension}`;
+    const path = `${session.user.id}/${date}/${safeName}`;
+
+    await storageRequest(
+      `/storage/v1/object/${DIARY_BUCKET}/${path}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'x-upsert': 'false',
+        },
+        body: file,
+      },
+      session,
+    );
+
+    const rows = await request<Record<string, unknown>[]>(
+      '/rest/v1/diary_images',
+      {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          user_id: session.user.id,
+          diary_entry_id: diaryEntryId || null,
+          date,
+          path,
+        }),
+      },
+      session,
+    );
+    return mapDiaryImage(rows[0]);
+  },
+
+  async remove(session: AuthSession, image: DiaryImage) {
+    await request(`/rest/v1/diary_images?id=eq.${image.id}`, { method: 'DELETE' }, session);
+    await storageRequest(
+      `/storage/v1/object/${DIARY_BUCKET}/${image.path}`,
+      { method: 'DELETE' },
+      session,
+    );
   },
 };
 

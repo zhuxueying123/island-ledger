@@ -2,6 +2,10 @@ export type RecordKind = 'expense' | 'income';
 export type UserRole = 'user' | 'admin';
 export type SavingType = 'fixed' | 'liquid';
 export type BudgetScope = 'total' | 'category';
+export type AnniversaryType = 'together' | 'wedding' | 'birthday' | 'travel' | 'other' | 'proposal';
+export type RepeatRule = 'none' | 'yearly';
+export type TodoCategory = 'work' | 'study' | 'life' | 'health' | 'other';
+export type TodoPriority = 'high' | 'medium' | 'low';
 
 export type LedgerRecord = {
   id: string;
@@ -89,6 +93,68 @@ export type SavingsGoal = {
 };
 
 export type DraftSavingsGoal = Omit<SavingsGoal, 'id'>;
+
+export type Anniversary = {
+  id: string;
+  userId?: string;
+  date: string;
+  title: string;
+  type: AnniversaryType;
+  repeatRule: RepeatRule;
+  reminderOffset: string;
+  reminderTime: string;
+  iconKey: string;
+  color: string;
+  note: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type DraftAnniversary = Omit<Anniversary, 'id'>;
+
+export type TodoItem = {
+  id: string;
+  userId?: string;
+  date: string;
+  title: string;
+  category: TodoCategory;
+  time?: string;
+  allDay: boolean;
+  priority: TodoPriority;
+  done: boolean;
+  reminderOffset: string;
+  reminderTime: string;
+  note: string;
+  iconKey: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type DraftTodoItem = Omit<TodoItem, 'id'>;
+
+export type DiaryEntry = {
+  id: string;
+  userId?: string;
+  date: string;
+  mood: string;
+  weather: string;
+  summary: string;
+  content: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type DraftDiaryEntry = Omit<DiaryEntry, 'id'>;
+
+export type DiaryImage = {
+  id: string;
+  userId?: string;
+  diaryEntryId?: string;
+  date: string;
+  path: string;
+  url: string;
+  createdAt?: string;
+};
 
 export type AuthUser = {
   id: string;
